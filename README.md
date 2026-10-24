@@ -6,7 +6,9 @@
 [![Platform](https://img.shields.io/badge/Platform-Raspberry%20Pi%204%20%7C%20Arduino%20Uno-red.svg)](https://www.raspberrypi.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-An end-to-end autonomous robotic chess system combining **Computer Vision**, **Stockfish AI**, and a **4-DOF Robotic Arm**. An overhead USB camera monitors an extended physical chess mat, detects human moves in real time using per-square image differencing, validates positions with `python-chess`, queries Stockfish for the optimal counter-move, and commands an Arduino-powered robotic arm to pick and place pieces across the board.
+An end-to-end autonomous robotic chess system combining **Computer Vision**, **Stockfish AI**, and a **3-axis Cartesian gantry** (3 × NEMA17 steppers + servo gripper). An overhead USB camera watches an extended chess mat and detects human moves with per-square image differencing. `python-chess` validates the moves and Stockfish picks the counter-move. The gantry then picks and places the pieces, captures included.
+
+The camera is optional: with `--no-camera` you type the moves you play into the dashboard.
 
 ---
 
@@ -14,30 +16,38 @@ An end-to-end autonomous robotic chess system combining **Computer Vision**, **S
 
 ```
                           ┌──────────────────────────┐
-                          │   Overhead USB Camera    │
+                          │ Overhead USB Camera (opt)│
                           └─────────────┬────────────┘
                                         │ (Video Stream /dev/video0)
                                         ▼
 ┌───────────────────────────────────────────────────────────────────────────┐
-│                     Raspberry Pi 4 (Brain / Server)                       │
+│                  Raspberry Pi 4 – game_server.py (port 8080)              │
 │                                                                           │
 │   ┌────────────────────┐   ┌─────────────────────┐   ┌────────────────┐   │
 │   │ Perspective Warp   │──▶│ Piece Tracker       │──▶│ python-chess   │   │
 │   │ (12x8 Mat Rectify) │   │ (Gaussian Diff)     │   │ Move Validator │   │
 │   └────────────────────┘   └─────────────────────┘   └───────┬────────┘   │
-│                                                              │            │
-│   ┌────────────────────┐   ┌─────────────────────┐           ▼            │
-│   │ Web Dashboard      │◀──│ 3D Kinematics       │◀──┌────────────────┐   │
-│   │ (HTTP Port 8080)   │   │ Trajectory Planner  │   │ Stockfish AI   │   │
-│   └────────────────────┘   └──────────┬──────────┘   └────────────────┘   │
+│                                                              ▼            │
+│   ┌────────────────────┐   ┌─────────────────────┐   ┌────────────────┐   │
+│   │ Dashboard          │◀─▶│ Gantry move planner │◀──│ Stockfish AI   │   │
+│   │ dashboard/index    │   │ arm_kinematics.py   │   └────────────────┘   │
+│   └─────────┬──────────┘   └──────────┬──────────┘                        │
+│             │  /api/serial/*          │                                   │
+│             └────────────▶ gantry.py (owns the serial port) ◀────────────┘
 └───────────────────────────────────────┼───────────────────────────────────┘
-                                        │ USB Serial (G-code / Baud 115200)
+                                        │ USB Serial, 115200 baud, @-protocol
                                         ▼
                           ┌──────────────────────────┐
-                          │    Arduino Uno + CNC     │
-                          │   Robotic Arm & Servos   │
+                          │ Arduino Uno + CNC Shield │
+                          │ firmware/chess_robot.ino │
+                          │ X/Y/Z steppers + gripper │
                           └──────────────────────────┘
 ```
+
+The server is the only program that talks to the Arduino. The dashboard (manual
+jog, tests, calibration and the game itself) reaches the robot through the
+server, so you can watch and drive the robot from any phone or laptop on the
+Wi-Fi.
 
 ---
 
@@ -46,7 +56,7 @@ An end-to-end autonomous robotic chess system combining **Computer Vision**, **S
 The system is calibrated for a **$61\text{ cm} \times 40\text{ cm}$ ($610\text{ mm} \times 400\text{ mm}$)** mat consisting of a **$12 \times 8$ grid**:
 
 * **Playable Chessboard ($8 \times 8$):** Columns $0 \dots 7$ ($40\text{ cm} \times 40\text{ cm}$), each square is exactly **$50\text{ mm} \times 50\text{ mm}$**.
-* **Graveyard / Captured Slots ($4 \times 8 = 32$ boxes):** Columns $8 \dots 11$ ($21\text{ cm} \times 40\text{ cm}$) reserved for placing captured pieces.
+* **Capture slots ($4 \times 8 = 32$ boxes):** Columns $8 \dots 11$ ($21\text{ cm} \times 40\text{ cm}$) hold the captured pieces. The robot fills them in order: slot $k$ = 32 − pieces still on the board.
 * **Orientation:**
   * **White (Human):** Starts on the **LEFT** (columns 0 & 1 $\rightarrow$ Ranks 1 & 2).
   * **Black (Robot):** Starts on the **RIGHT** (columns 6 & 7 $\rightarrow$ Ranks 7 & 8).
@@ -63,20 +73,40 @@ The system is calibrated for a **$61\text{ cm} \times 40\text{ cm}$ ($610\text{ 
             Row 7 (File h) ────▶ [ h1 ][ h2 ][ h3 ][ h4 ][ h5 ][ h6 ][ h7 ][ h8 ]  [ 7 ][15 ][23][31]
                                  ▲                        ▲                         ▲
                                  │                        │                         │
-                               Rank 1                   Rank 8                   32 Captured
-                            (White Side)             (Black Side)               Piece Graveyard
+                               Rank 1                   Rank 8                   32 capture
+                            (White Side)             (Black Side)                  slots
 ```
+
+The gantry does not need to know these millimetres: it works in motor steps from
+the calibration you capture on the dashboard (see [Board calibration](#-board-calibration)).
 
 ---
 
 ## 🧰 Hardware Requirements
 
 1. **Raspberry Pi 4 Model B** (2GB / 4GB / 8GB) running Ubuntu 24.04 or Raspberry Pi OS.
-2. **Standard USB UVC Webcam** (640x480 / 1280x720) mounted directly above the mat.
-3. **Arduino Uno R3** connected to Raspberry Pi via USB cable.
-4. **4-DOF Robotic Arm** with MG996R / SG90 servos and a mechanical claw/gripper.
-5. **External 5V / 6V 3A+ Power Supply** for the servo motors (do not power servos directly from Arduino 5V pin!).
-6. **$61 \times 40\text{ cm}$ Chess Mat** & standard chess pieces.
+2. **Arduino Uno R3 + CNC Shield V3** with 3 × A4988 drivers, connected to the Pi by USB.
+3. **3-axis Cartesian gantry:** 3 × NEMA17 steppers (X/Y belts, Z lead screw), one limit switch per axis.
+4. **Servo gripper** (SG90 / MG996R) on the shield's SpnEn pin.
+5. **12–24 V supply** for the steppers, and a separate **5–6 V supply** for the servo (do not power it from the Uno's 5 V pin).
+6. **Standard USB UVC Webcam** (640x480 / 1280x720) mounted directly above the mat – optional.
+7. **$61 \times 40\text{ cm}$ Chess Mat** & standard chess pieces.
+
+### Wiring (CNC Shield V3)
+
+| Function | Shield header | Uno pin |
+|---|---|---|
+| X / Y / Z STEP | (driver sockets) | D2 / D3 / D4 |
+| X / Y / Z DIR | (driver sockets) | D5 / D6 / D7 |
+| Driver enable (LOW = on) | EN | D8 |
+| X limit switch | X- or X+ (either, same pin) | D9 |
+| Y limit switch | Y- or Y+ | D10 |
+| Z limit switch | Z- or Z+ | D11 |
+| Gripper servo signal | **SpnEn** | **D12** |
+
+* **Limit switches:** wire between the signal pin and GND. They read as normally-open by default. Normally-closed switches are safer (a broken wire reads as "pressed"); tick *Normally-closed* in Motor settings for those.
+* **Servo:** join the servo supply's GND to the Uno GND. To use another pin, change `SERVO_PIN` in the sketch.
+* **Microstepping jumpers:** with all three fitted, the drivers run at 1/16 step. Set the A4988 current with the trim pot before running fast.
 
 ---
 
@@ -102,17 +132,28 @@ sudo apt install -y python3-pip python3-opencv python3-numpy stockfish v4l-utils
 # Install Python libraries
 pip3 install python-chess pyserial --break-system-packages
 
-# Set USB webcam permissions
-sudo chmod 666 /dev/video*
-sudo usermod -a -G video $USER
+# Webcam and serial-port permissions (log out and back in afterwards)
+sudo usermod -a -G video,dialout $USER
 ```
+
+On a Mac: `brew install stockfish` and `pip3 install -r requirements.txt`.
+Without Stockfish the robot still plays, but it just picks the first legal move.
 
 ### 3. Flash the Arduino Firmware
 
-1. Open `chess_arm_controller.ino` in the [Arduino IDE](https://www.arduino.cc/en/software).
-2. Connect your Arduino Uno via USB.
-3. Select board **Arduino Uno** and your serial port.
-4. Click **Upload**.
+With Arduino IDE: open `firmware/chess_robot/chess_robot.ino`, install the **Servo** library from the Library Manager if it's missing, choose Board "Arduino Uno", then Upload.
+
+With arduino-cli:
+
+```bash
+arduino-cli lib install Servo
+arduino-cli compile --fqbn arduino:avr:uno firmware/chess_robot
+arduino-cli upload -p /dev/ttyUSB0 --fqbn arduino:avr:uno firmware/chess_robot
+```
+
+(The port is `/dev/ttyUSB0` or `/dev/ttyACM0` on the Pi, `/dev/cu.usbserial-*` or `/dev/cu.usbmodem*` on a Mac.)
+
+Close the Arduino Serial Monitor afterwards: only one program can hold the port, and the game server needs it.
 
 ---
 
@@ -125,6 +166,20 @@ cd CHESS_ROBOT
 python3 game_server.py
 ```
 
+| Option | Meaning |
+|---|---|
+| `--port 8080` | Web port (default 8080) |
+| `--serial /dev/ttyUSB0` | Arduino serial port (default: auto-detect) |
+| `--sim` | No Arduino: use the built-in robot simulator |
+| `--camera N` | Camera index (default: the first one that works) |
+| `--no-camera` | No camera: you type the moves you play |
+
+Try everything without any hardware:
+
+```bash
+python3 game_server.py --sim --no-camera
+```
+
 Or run in background with persistent logging:
 ```bash
 nohup python3 -u game_server.py > server.log 2>&1 &
@@ -134,37 +189,98 @@ Now open any web browser on your PC, tablet, or phone on the same Wi-Fi:
 
 👉 **`http://<RASPBERRY_PI_IP>:8080`**  *(e.g., `http://192.168.8.189:8080`)*
 
+The dashboard connects to the robot through the server by itself. (You can also
+open `dashboard/index.html` straight from disk in Chrome or Edge to drive the
+Arduino over Web Serial, with no server and no game; this is handy for
+bench-testing the mechanics.)
+
+---
+
+## 🖥️ Dashboard
+
+| Panel | What it does |
+|---|---|
+| Axis cards | Live position (mm or steps), target, speed, limit LED, homed badge, homing drift. Hold-to-jog, single steps, go-to, home, zero. |
+| Workspace | Top view of the board with the live pieces (from the game's FEN), capture slots, last move, trail, target and gripper. Click a square to move there. The Z gauge sits beside it. |
+| **Game** | Phase, whose turn, status, robot progress bar. Capture baseline (or Start game) / I moved / Resume robot / Done by hand / New game. Detected candidate moves, a box to type a move, move list, the robot's step-by-step plan, FEN, and the camera view with grid-corner adjustment. |
+| Gripper | Slider, Open/Close, Release. Calibrate the open and close angles and the speed. |
+| Chess | Go to a square, park, and board calibration (saved on the server). |
+| Tests | Lost-step check, max-speed finder, ping-pong burn-in, square tour, gripper cycle, slow single-step "coil" check. |
+| Charts | Position and speed of X/Y/Z over the last 20 s. |
+| Console | Raw serial with history (status lines hidden by default). |
+| Motor settings | Speed, accel, homing, travel, direction invert, switch type. Write, then **Save to EEPROM**. |
+
+Keyboard: arrows jog X/Y, PgUp/PgDn jog Z, `O`/`C` open/close the gripper, Space stops, **Esc is E-stop**.
+
+While the robot is playing a move, manual controls are locked and the banner
+shows the step it is on. **Stop** and **E-stop** always work.
+
+---
+
+## 🔧 First-time Setup (do it in this order)
+
+1. **Steps/mm** (Motor settings, dashboard only): use `200 × 16 ÷ mm-per-rev`. A GT2 belt with a 20T pulley gives **80**. A T8 lead screw (8 mm/rev) gives **400**. These are the defaults (X/Y 80, Z 400), so change them if your mechanics differ.
+2. **Direction:** jog each axis with `+`. If it moves the wrong way, tick *Invert*, then **Write**.
+3. **Switch side:** set "Limit switch is at" to the low (−) or high (+) end for each axis. Press a switch by hand and check the LIMIT LED lights.
+4. **Home all.** Z homes first so the gripper clears the pieces, then X and Y together.
+5. **Travel:** jog each axis to its far end, press **= current pos** in the *Max travel* row, then **Write**. This turns on soft limits.
+6. **Speed:** run **Max speed finder** on each axis, then set *Max speed* to about 70 % of the result.
+7. **Save to EEPROM.**
+8. **Board calibration** (next section).
+9. Test with **Square tour**, then start a game.
+
+### 📏 Board calibration
+
+In the **Chess** card, jog the gripper and press **= here** for each point:
+
+| Point | Where |
+|---|---|
+| a1 / h8 | Centre of the a1 and h8 squares |
+| Z travel | A height that clears every piece |
+| Z pick | Height at which the gripper grabs a piece |
+| Z place | Height at which it releases one (empty = same as Z pick) |
+| Park | Where the gripper waits between moves, off the board |
+| Capture slot 0 | Centre of the first capture box (empty = the column just past rank 8) |
+
+Tick *Files (a–h) run along Y* when files a…h run along the Y axis. On this mat the files run
+top to bottom, so it depends on how your gantry is mounted. The calibration is saved
+on the server in `gantry_calibration.json`, and the robot uses it for every move.
+
+### 🎯 Camera grid corners
+
+If the green grid overlay does not line up with the squares on the mat, open
+**Camera & grid corners** in the Game card, pick a step size (1, 2, 5 or 20 px) and nudge each
+corner with the arrows. The corners are saved to `grid_corners.json`.
+
 ---
 
 ## 🕹️ Gameplay Flow
 
+The robot must be homed (**Home all**) before the first move.
+
+**With a camera**
+
 1. **Setup:** Place all pieces in their starting positions.
-2. **Capture Baseline:** On the web dashboard, click **`📸 Capture Baseline`**.
-3. **Make Your Move:** Physically move your White piece (e.g., move your Knight from `b1` to `a3`).
-4. **Click "I Moved":** Click **`✅ I Moved!`**. The computer vision will:
-   * Perform Gaussian differencing against the baseline.
-   * Rank all legal candidate moves with confidence scores.
-   * Highlight the top match (e.g., `Na3 (b1a3) [137.3]`).
-5. **Confirm Move:** Click the matching candidate button (or enter custom UCI like `e2e4` if needed).
-6. **Stockfish & Robot Turn:**
-   * Stockfish evaluates the position and selects Black's counter-move (e.g., `e5 (e7e5)`).
-   * The 3D trajectory planner generates collision-safe coordinates ($Z=90\text{mm}$ transit hop).
-   * G-code commands are transmitted over USB serial to the Arduino Uno to actuate the arm.
-7. **Next Move:** Manually mirror Black's move if testing without the arm, click **`📸 Capture Baseline`**, and continue playing!
+2. **Capture baseline:** Press **`📸 Capture baseline`**.
+3. **Make your move:** Physically move a White piece, then press **`✅ I moved`**. The vision pipeline:
+   * Performs Gaussian differencing against the baseline.
+   * Ranks all legal candidate moves with confidence scores.
+4. **Confirm:** Click the matching candidate (or type a UCI move such as `e2e4`).
+5. **Robot's turn:** Stockfish picks Black's reply and the gantry plays it:
+   * a captured piece goes to the next free capture slot first;
+   * castling also moves the rook, en passant removes the right pawn;
+   * every lift and lower happens at Z travel, so it never drags across the pieces;
+   * then the gripper parks.
+6. **Next move:** Press **`📸 Re-baseline`** to capture the new position, and continue.
 
----
+**Without a camera** (`--no-camera`): press **▶ Start game**, then type each move you
+play into the move box (e.g. `e2e4`) and press Enter.
 
-## ⚙️ Calibration & Corner Adjustment
+**If the robot stops part-way** (Stop pressed, limit hit, not homed) the game goes to
+*Robot error*. Fix the cause, then press **Resume robot** to continue from the step it
+stopped on, or finish the move by hand and press **Done by hand**.
 
-If the green grid overlay does not align perfectly with the physical squares on your mat:
-1. Open the dashboard at `http://<PI_IP>:8080`.
-2. Scroll to the **Adjust Grid Corners** section.
-3. Select step size (`1`, `2`, or `5` pixels) and use the directional arrows to nudge each corner:
-   * **Top-Left Corner**
-   * **Top-Right Corner**
-   * **Bottom-Right Corner**
-   * **Bottom-Left Corner**
-4. The coordinates are saved automatically to `grid_corners.json`.
+Pawn promotion: the robot moves the pawn and asks you to swap it for the new piece by hand.
 
 ---
 
@@ -172,18 +288,25 @@ If the green grid overlay does not align perfectly with the physical squares on 
 
 ```
 CHESS_ROBOT/
-├── arm_kinematics.py       # 3D Cartesian millimeter waypoints & G-code generator
-├── chess_arm_controller.ino # Arduino Uno firmware for 4-axis servo control
+├── firmware/chess_robot/
+│   └── chess_robot.ino     # Arduino Uno + CNC Shield V3 firmware (steppers, homing, gripper)
+├── dashboard/
+│   └── index.html          # Control, test, calibration & game dashboard (single file, offline)
+├── game_server.py          # Game state machine, camera streams, API, serves the dashboard
+├── gantry.py               # Serial link to the firmware (+ simulator), owns the port
+├── arm_kinematics.py       # Chess move -> gantry waypoints in steps, runs them
 ├── chess_engine.py         # python-chess & Stockfish wrapper
-├── config.py               # Hardware dimensions, heights, and engine settings
-├── game_server.py          # Unified game server, state machine & web dashboard
+├── config.py               # Camera, serial and engine settings
 ├── grid_corners.json       # Calibrated camera corner coordinates
 ├── grid_mask.py            # 12x8 perspective warp & cell polygon projection
 ├── occupancy_tracker.py    # Per-square frame differencing engine
 ├── piece_tracker.py        # Move detection & change heatmap generator
+├── test_arm_decision.py    # Engine + move planner test (no hardware needed)
 ├── requirements.txt        # Python dependency manifest
 └── README.md               # Project documentation
 ```
+
+`gantry_calibration.json` is created the first time you save the board calibration.
 
 ---
 
@@ -191,39 +314,90 @@ CHESS_ROBOT/
 
 | Endpoint | Type | Description |
 | :--- | :---: | :--- |
-| `http://<PI_IP>:8080/` | Web | Interactive glassmorphic live game dashboard |
-| `http://<PI_IP>:8080/mask.mjpg` | Stream | Live camera feed with $12 \times 8$ grid overlay and square labels |
-| `http://<PI_IP>:8080/warp.mjpg` | Stream | Top-down $1200 \times 800$ rectified perspective feed |
-| `http://<PI_IP>:8080/heatmap.mjpg`| Stream | Square-by-square visual difference heatmap |
-| `http://<PI_IP>:8080/raw.mjpg` | Stream | Unprocessed camera video feed |
-| `http://<PI_IP>:8080/api/state` | GET JSON | Current game phase, FEN, move log, FPS, and candidates |
-| `http://<PI_IP>:8080/api/capture_baseline` | GET | Captures reference board state |
-| `http://<PI_IP>:8080/api/human_moved` | GET | Signals human has finished physical move |
-| `http://<PI_IP>:8080/api/confirm_move?uci=e2e4` | GET | Confirms human move and triggers Stockfish |
-| `http://<PI_IP>:8080/api/new_game` | GET | Resets board and starts a new match |
+| `/` | Web | The dashboard |
+| `/mask.mjpg` | Stream | Live camera feed with $12 \times 8$ grid overlay and square labels |
+| `/warp.mjpg` | Stream | Top-down $1200 \times 800$ rectified perspective feed |
+| `/heatmap.mjpg`| Stream | Square-by-square visual difference heatmap |
+| `/raw.mjpg` | Stream | Unprocessed camera video feed |
+| `/api/state` | GET JSON | Game phase, FEN, move log, candidates, robot plan & progress, gantry status |
+| `/api/capture_baseline` | GET | Captures the reference board state / starts the game |
+| `/api/human_moved` | GET | Signals the human has finished their physical move |
+| `/api/confirm_move?uci=e2e4` | GET | Confirms the human move and triggers Stockfish |
+| `/api/arm_resume` | GET | After a robot error: continue from the step it stopped on |
+| `/api/arm_skip` | GET | After a robot error: the move was finished by hand |
+| `/api/new_game` | GET | Resets the board and starts a new match |
+| `/api/calibration` | GET / POST JSON | Read or update the board calibration (steps) |
+| `/api/serial/events` | SSE | Every line from the Arduino (replays `@BOOT` and `@C` on connect) |
+| `/api/serial/send` | POST text | Send raw commands to the Arduino. `409` while the robot is playing, except `stop`, `!`, `estop`, `?`, `status`, `cfg`, `help` |
+| `/move?i=0&dx=1&dy=0` | GET | Nudges camera grid corner `i` |
+
+All endpoints are on `http://<PI_IP>:8080`.
 
 ---
 
-## 🦾 G-Code Arm Protocol
+## 🦾 Serial Protocol (115200 baud, newline-terminated)
 
-The Raspberry Pi communicates with the Arduino over USB serial (`115200 baud`) using standard G-code formatting:
+The positions are absolute motor steps from the limit switches.
 
-```gcode
-G1 X150.0 Y100.0 Z90.0 M5    ; Move to safe transit height above square, gripper OPEN
-G1 X150.0 Y100.0 Z24.0 M3    ; Lower to grasp piece, gripper CLOSED
-G1 X150.0 Y100.0 Z90.0 M3    ; Lift piece to safe travel height
-G1 X250.0 Y100.0 Z90.0 M3    ; Move over destination square
-G1 X250.0 Y100.0 Z26.0 M5    ; Place piece down, gripper OPEN
-G1 X0.0   Y100.0 Z100.0 M5   ; Return to safe rest/parking position
+| Command | Meaning |
+|---|---|
+| `move x 1000 y 2000 z 0` | Absolute move in steps. Any subset of axes. |
+| `rel x -50` | Relative move |
+| `jog x 1 [speed]` / `jog x -1` / `jog x 0` | Continuous jog. Repeat it at least every 400 ms or the axis stops. |
+| `stop` | Decelerate every axis and cancel homing |
+| `!` (single char, no newline) / `estop` | Instant stop and ALARM |
+| `unlock` | Clear ALARM |
+| `home` / `home x` | Home all (Z first) or one axis |
+| `zero [x y z]`, `setpos x 1000` | Set the position (clears homed) |
+| `en 1` / `en 0` | Enable or disable the drivers |
+| `grip 45` / `grip open` / `grip close` / `grip off` | Servo |
+| `set x speed 2000` | Keys: `speed accel hspeed travel backoff hdir inv nc home` |
+| `set g open 90` | Keys: `open close speed` |
+| `cfg` / `save` / `load` / `defaults` | Show, store in EEPROM, reload, or reset the config |
+| `?` / `status` / `help` | |
+
+The board replies with:
+
 ```
+@OK <cmd>                     command accepted
+@ERR <message>                rejected
+@S <state> x y z tx ty tz vx vy vz lim homed grip gripOn en
+                              status line: every 50 ms while moving, every 250 ms idle.
+                              state = IDLE|RUN|HOME|ALARM; lim/homed are bit masks, X=1 Y=2 Z=4
+@C X speed accel hspeed travel backoff hdir inv nc home
+@C G open close speed
+@HOME X ok <drift|->  /  @HOME X fail <reason>  /  @HOME ALL ok
+@ALARM limit X  /  @ALARM estop
+```
+
+A robot move is one command at a time: send it, wait for `@OK`, then wait for an
+`@S IDLE` line before sending the next (`gantry.GantryLink.move` does this). The
+Uno's receive buffer is only 64 bytes, so never send a long burst at once.
+
+### How position tracking works
+
+The firmware counts every step it sends. Homing sets the counter from the switch:
+fast approach, back off, slow approach (the precise trigger point), back off again,
+then set the position to 0 (or to *travel* when the switch is at the + end).
+
+When you re-home, the firmware reports the **drift**: how far the switch was from
+where the step count said it should be. A few steps means nothing was lost. A large
+drift means the motor skipped steps: lower the speed or acceleration, or raise the
+driver current. The *Lost-step check* test automates this.
+
+If a limit switch is hit outside homing, every axis stops immediately, the hit axis is
+marked *not homed*, and the machine goes to **ALARM**. Press **Unlock**, then jog away or home.
 
 ---
 
 ## 🛠️ Troubleshooting
 
-* **Camera not detected:** Run `v4l2-ctl --list-devices` on the Pi. Ensure the webcam is connected and run `sudo chmod 666 /dev/video*`.
-* **Stockfish binary missing:** Install with `sudo apt install stockfish`. The binary is located at `/usr/games/stockfish`.
-* **Serial port permission denied:** Add the user to the dialout group: `sudo usermod -a -G dialout $USER`, then log out and log back in.
+* **Camera not detected:** Run `v4l2-ctl --list-devices` on the Pi and check the user is in the `video` group. Or run with `--no-camera`.
+* **Stockfish binary missing:** Install with `sudo apt install stockfish` (Pi) or `brew install stockfish` (Mac).
+* **Serial port permission denied:** `sudo usermod -a -G dialout $USER`, then log out and back in.
+* **"Robot error: not homed":** press **Home all**, then **Resume robot**.
+* **"robot busy" in the console:** the robot is playing a move. Wait, or press Stop.
+* **Port already in use (serial):** close the Arduino Serial Monitor or any other program holding the port.
 * **Port 8080 already in use:** Kill any background instances with `pkill -9 -f game_server`.
 
 ---

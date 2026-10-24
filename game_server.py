@@ -1,17 +1,28 @@
 """
-Chess Game Server v2 - Button-Confirm Mode
-============================================
+Chess Game Server v3 - Button-Confirm Mode + Gantry Dashboard
+================================================================
 Human presses "I moved" on the dashboard after making their move on the board.
 This eliminates false detections from camera noise/wobble.
+Stockfish answers, and the 3-axis gantry (firmware/chess_robot) plays its move.
 
-Run on Raspberry Pi:
-    python3 game_server.py
+The server owns the Arduino's serial port. The dashboard (dashboard/index.html,
+served at /) controls, tests and calibrates the robot through this server, and
+runs the game panel.
+
+Run on Raspberry Pi (or any computer):
+    python3 game_server.py                 # auto-detects the Arduino and camera
+    python3 game_server.py --sim           # built-in robot simulator
+    python3 game_server.py --no-camera     # type moves instead of detecting them
+    python3 game_server.py --serial /dev/ttyUSB0 --camera 1 --port 8080
 
 Open browser:
     http://<PI_IP>:8080
 """
 
+import argparse
 import json
+import os
+import queue
 import sys
 import threading
 import time
@@ -24,12 +35,15 @@ import cv2
 import numpy as np
 import chess
 
-from grid_mask import GridMask, save_corners, load_corners, CELL_PX, BOARD_COLS, ROWS
+from grid_mask import GridMask, save_corners, load_corners
 from piece_tracker import PieceTracker
 from chess_engine import ChessGame
-from arm_kinematics import ArmKinematics
+from arm_kinematics import ArmKinematics, load_calibration, save_calibration
+from gantry import GantryLink, GantryError
 
 PORT = 8080
+HERE = os.path.dirname(os.path.abspath(__file__))
+DASHBOARD = os.path.join(HERE, "dashboard", "index.html")
 
 # Force unbuffered stdout
 sys.stdout.reconfigure(line_buffering=True)
@@ -47,14 +61,16 @@ state = {
     "move_log": [],
     "engine_move": None,
     "arm_waypoints": [],
+    "arm_step": 0,
     "detected_uci": "",
-    "top_candidates": [],   # top-3 move candidates from diff analysis
+    "top_candidates": [],   # top-5 move candidates from diff analysis
 }
 
-# Signal: human pressed "I moved" button
-human_moved_event = threading.Event()
-# Signal: human pressed "Confirm move X" button
-confirmed_move_uci = [None]
+# Signals from the dashboard buttons
+human_moved = [False]          # "I moved"
+confirmed_move_uci = [None]    # "Confirm move X"
+arm_choice = [None]            # "resume" / "skip" after an arm error
+game_gen = [0]                 # bumped by "New game"
 
 corners = load_corners().copy()
 lock = threading.Lock()
@@ -63,18 +79,38 @@ grid = GridMask(corners)
 tracker = PieceTracker(grid)
 engine = None
 arm = None
+gantry = None
 latest_warped = [None]
+camera_enabled = [True]
+camera_index = [None]
+
+
+class Restart(Exception):
+    """Raised inside the game loop when the dashboard starts a new game."""
+
+
+def wait_while(cond, gen):
+    while cond():
+        if game_gen[0] != gen:
+            raise Restart
+        time.sleep(0.2)
+
+
+def has_camera():
+    return camera_enabled[0] and latest_warped[0] is not None
+
 
 # ───── Camera ─────
 def open_camera():
-    for idx in [0, 1, 2, 3, 4]:
-        cap = cv2.VideoCapture(idx, cv2.CAP_V4L2)
+    backend = cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
+    for idx in ([camera_index[0]] if camera_index[0] is not None else [0, 1, 2, 3, 4]):
+        cap = cv2.VideoCapture(idx, backend)
         if cap.isOpened():
             ok, _ = cap.read()
             if ok:
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                state["camera"] = f"/dev/video{idx}"
+                state["camera"] = f"camera {idx}"
                 return cap
         cap.release()
     return None
@@ -126,311 +162,197 @@ def capture_loop():
 def game_loop():
     global engine, arm
 
-    while latest_warped[0] is None:
-        time.sleep(0.3)
-
     state["status_text"] = "Loading Stockfish engine..."
     state["phase"] = "INIT"
     print("[Game] Initializing engine and arm...")
     engine = ChessGame()
-    arm = ArmKinematics()
+    arm = ArmKinematics(gantry)
+
+    while True:
+        gen = game_gen[0]
+        try:
+            play_game(gen)
+        except Restart:
+            print("[Game] New game requested")
+            continue
+        # Game over: wait for "New game"
+        state["phase"] = "GAME_OVER"
+        state["status_text"] = engine.get_status_text()
+        print(f"[Game] GAME OVER: {state['status_text']}")
+        while game_gen[0] == gen:
+            time.sleep(0.3)
+
+
+def play_game(gen):
+    engine.board.reset()
+    state["move_log"] = []
+    state["engine_move"] = None
+    state["arm_waypoints"] = []
+    state["arm_step"] = 0
+    state["detected_uci"] = ""
+    state["top_candidates"] = []
 
     # Baseline
     state["phase"] = "BASELINE"
-    state["status_text"] = "Press '📸 Capture Baseline' when pieces are in starting position."
+    if camera_enabled[0]:
+        state["status_text"] = "Press '📸 Capture Baseline' when pieces are in starting position."
+    else:
+        state["status_text"] = "No camera: set up the pieces, then press '▶ Start game'."
     print("[Game] Waiting for baseline capture button...")
-
-    # Wait for the human to press the baseline button
-    while state["phase"] == "BASELINE":
-        time.sleep(0.5)
+    wait_while(lambda: state["phase"] == "BASELINE", gen)
 
     # Main game loop
     while not engine.is_game_over():
         if engine.is_player_turn(chess.WHITE):
-            # === HUMAN TURN ===
-            state["phase"] = "WAITING_HUMAN"
-            state["status_text"] = engine.get_status_text() + " Move a piece, then press '✅ I Moved'."
-            state["top_candidates"] = []
-            human_moved_event.clear()
-            confirmed_move_uci[0] = None
-            print("[Game] Waiting for human move button...")
-
-            # Block until "I moved" is pressed
-            human_moved_event.wait()
-
-            # Analyse the board change
-            state["phase"] = "DETECTING"
-            state["status_text"] = "Analyzing board changes..."
-            time.sleep(1.5)  # let the board fully stabilize
-
-            warp = latest_warped[0]
-            legal_moves = engine.get_legal_moves()
-            scores = tracker.compute_diff_scores(warp)
-
-            # Score each legal move and find top candidates
-            candidates = []
-            for move in legal_moves:
-                from_sq = move.from_square
-                to_sq = move.to_square
-                from_col = chess.square_rank(from_sq)
-                from_row = chess.square_file(from_sq)
-                to_col = chess.square_rank(to_sq)
-                to_row = chess.square_file(to_sq)
-                score = scores[from_row, from_col] + scores[to_row, to_col]
-                candidates.append((score, move))
-
-            candidates.sort(key=lambda x: -x[0])
-            top3 = candidates[:5]
-
-            state["top_candidates"] = [
-                {"uci": m.uci(), "san": engine.board.san(m), "score": round(s, 1)}
-                for s, m in top3
-            ]
-
-            best_score, best_move = top3[0]
-            uci = best_move.uci()
-            san = engine.board.san(best_move)
-            state["detected_uci"] = uci
-            state["status_text"] = f"Best guess: {san} ({uci}) score={best_score:.1f}. Confirm or pick another."
-            print(f"[Game] Top candidates: {[(m.uci(), round(s,1)) for s,m in top3]}")
-
-            # Wait for user to confirm a move (they can pick from top candidates or type UCI)
-            state["phase"] = "CONFIRM"
-            confirmed_move_uci[0] = None
-
-            while confirmed_move_uci[0] is None:
-                time.sleep(0.2)
-
-            # Apply the confirmed move
-            chosen_uci = confirmed_move_uci[0]
-            try:
-                chosen_move = chess.Move.from_uci(chosen_uci)
-                if chosen_move in engine.board.legal_moves:
-                    san_applied = engine.board.san(chosen_move)
-                    engine.board.push(chosen_move)
-                    state["move_log"].append({
-                        "turn": len(state["move_log"]) + 1,
-                        "uci": chosen_uci, "san": san_applied, "side": "White"
-                    })
-                    print(f"[Game] Human confirmed: {san_applied} ({chosen_uci})")
-                    # Update baseline
-                    warp = latest_warped[0]
-                    if warp is not None:
-                        tracker.set_baseline(warp)
-                else:
-                    state["status_text"] = f"Move {chosen_uci} is illegal! Retrying..."
-                    print(f"[Game] Illegal move: {chosen_uci}")
-                    continue
-            except Exception as e:
-                state["status_text"] = f"Invalid UCI: {chosen_uci} ({e})"
-                print(f"[Game] Invalid UCI: {chosen_uci}: {e}")
-                continue
-
+            human_turn(gen)
         else:
-            # === ENGINE TURN (Black) ===
-            state["phase"] = "ENGINE_THINKING"
-            state["status_text"] = "Stockfish is thinking..."
-            print("[Game] Engine thinking...")
-
-            best_move = engine.get_best_engine_move()
-            if best_move is None:
-                break
-
-            uci = best_move.uci()
-            san = engine.board.san(best_move)
-            state["engine_move"] = uci
-            state["status_text"] = f"Engine plays: {san} ({uci})"
-            print(f"[Game] Engine move: {san} ({uci})")
-
-            waypoints = arm.generate_move_trajectory(engine.board, best_move)
-            state["arm_waypoints"] = waypoints
-
-            ok, san_applied = engine.apply_move(best_move)
-            if ok:
-                state["move_log"].append({
-                    "turn": len(state["move_log"]) + 1,
-                    "uci": uci, "san": san_applied, "side": "Black"
-                })
-
-            state["phase"] = "ARM_MOVING"
-            state["status_text"] = f"Arm executing {san}... (move the piece manually if no arm connected)"
-            arm.execute_waypoints(waypoints)
-
-            # Wait and re-baseline
-            time.sleep(2)
-            state["status_text"] = f"Engine played {san}. Press '📸 Re-Baseline' then your turn!"
-
-            # Wait for re-baseline after engine move
-            state["phase"] = "WAIT_REBASELINE"
-            while state["phase"] == "WAIT_REBASELINE":
-                time.sleep(0.3)
-
-    # Game over
-    state["phase"] = "GAME_OVER"
-    state["status_text"] = engine.get_status_text()
-    print(f"[Game] GAME OVER: {state['status_text']}")
+            engine_turn(gen)
 
 
-# ───── Web Dashboard ─────
-PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>Chess Robot - Live Game</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:#0a0e1a;color:#e2e8f0;font-family:Inter,Segoe UI,sans-serif;padding:16px}
-h1{color:#38bdf8;font-size:1.8rem;margin-bottom:2px}
-.subtitle{color:#64748b;font-size:0.85rem;margin-bottom:14px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}
-.card{background:linear-gradient(135deg,#151b2e 0%,#1e293b 100%);border:1px solid #1e3a5f;
-      border-radius:14px;padding:14px;box-shadow:0 4px 20px rgba(0,0,0,0.4)}
-.card h2{font-size:1rem;color:#38bdf8;margin-bottom:8px}
-img{border-radius:10px;display:block;width:100%}
-.status-bar{background:linear-gradient(90deg,#0f172a,#1e293b);border:1px solid #334155;
-            border-radius:12px;padding:12px 18px;margin:10px 0;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
-.phase{font-weight:700;padding:4px 12px;border-radius:8px;font-size:0.8rem;min-width:120px;text-align:center}
-.phase-WAITING_HUMAN{background:#22c55e;color:#000}
-.phase-DETECTING{background:#eab308;color:#000}
-.phase-CONFIRM{background:#f97316;color:#000}
-.phase-ENGINE_THINKING{background:#8b5cf6;color:#fff}
-.phase-ARM_MOVING{background:#ef4444;color:#fff}
-.phase-GAME_OVER{background:#dc2626;color:#fff}
-.phase-BASELINE,.phase-INIT,.phase-WAIT_REBASELINE{background:#0ea5e9;color:#000}
-.status-text{flex:1;font-size:0.95rem}
-.log-table{width:100%;border-collapse:collapse;font-size:0.82rem}
-.log-table th{background:#0f172a;color:#94a3b8;padding:6px;text-align:left;border-bottom:1px solid #334155}
-.log-table td{padding:5px 6px;border-bottom:1px solid #1e293b}
-.log-table tr:hover{background:#172033}
-.white-move{color:#f8fafc}.black-move{color:#fb923c}
-.btn{background:#334155;color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;
-     font-size:0.9rem;transition:all 0.2s;margin:4px}
-.btn:hover{background:#475569;transform:translateY(-1px)}
-.btn-primary{background:linear-gradient(135deg,#22c55e,#16a34a);font-weight:700;font-size:1rem;padding:14px 28px}
-.btn-primary:hover{filter:brightness(1.15)}
-.btn-confirm{background:linear-gradient(135deg,#f97316,#ea580c);font-weight:600}
-.btn-confirm:hover{filter:brightness(1.15)}
-.btn-baseline{background:linear-gradient(135deg,#0ea5e9,#0284c7);font-weight:600}
-.btn-baseline:hover{filter:brightness(1.15)}
-.btn-danger{background:linear-gradient(135deg,#ef4444,#dc2626)}
-.candidates{margin-top:8px}
-.candidate-btn{background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:8px 14px;
-               border-radius:8px;cursor:pointer;margin:3px;font-size:0.85rem;transition:all 0.2s}
-.candidate-btn:hover{background:#334155;border-color:#0ea5e9}
-.fen{font-family:monospace;font-size:0.72rem;color:#64748b;word-break:break-all;margin-top:6px}
-.actions{padding:12px 0;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.pad{display:grid;grid-template-columns:repeat(3,38px);gap:4px;margin:6px 0}
-.corner{display:inline-block;margin:6px 14px 6px 0;vertical-align:top}
-select,input[type=text]{background:#334155;color:#fff;border:1px solid #475569;padding:6px 10px;border-radius:6px}
-input[type=text]{width:80px}
-</style></head><body>
-<h1>♟ Chess Robot</h1>
-<p class="subtitle">Vision · Stockfish · Robotic Arm · Live Dashboard</p>
+def human_turn(gen):
+    state["phase"] = "WAITING_HUMAN"
+    state["status_text"] = engine.get_status_text() + (
+        " Move a piece, then press '✅ I moved'." if has_camera() else " Make your move, then type it below (e.g. e2e4).")
+    state["top_candidates"] = []
+    state["detected_uci"] = ""
+    human_moved[0] = False
+    confirmed_move_uci[0] = None
+    print("[Game] Waiting for human move button...")
 
-<div class="status-bar">
-  <span class="phase" id="phase">INIT</span>
-  <span class="status-text" id="status">Initializing...</span>
-  <span style="color:#64748b;font-size:0.8rem" id="fps"></span>
-</div>
+    # Block until "I moved" is pressed (or a move is typed straight away)
+    wait_while(lambda: not human_moved[0] and confirmed_move_uci[0] is None, gen)
 
-<div class="actions" id="action-bar">
-  <!-- Buttons rendered dynamically based on phase -->
-</div>
+    # Analyse the board change
+    candidates = []
+    if confirmed_move_uci[0] is None and has_camera() and tracker.baseline is not None:
+        state["phase"] = "DETECTING"
+        state["status_text"] = "Analyzing board changes..."
+        time.sleep(1.5)  # let the board fully stabilize
+        scores = tracker.compute_diff_scores(latest_warped[0])
+        # Score each legal move: mat rows are files, columns are ranks
+        for move in engine.get_legal_moves():
+            from_col, from_row = chess.square_rank(move.from_square), chess.square_file(move.from_square)
+            to_col, to_row = chess.square_rank(move.to_square), chess.square_file(move.to_square)
+            candidates.append((scores[from_row, from_col] + scores[to_row, to_col], move))
+        candidates.sort(key=lambda x: -x[0])
+    top = candidates[:5]
+    state["top_candidates"] = [
+        {"uci": m.uci(), "san": engine.board.san(m), "score": round(float(s), 1)} for s, m in top
+    ]
+    if top:
+        best_score, best_move = top[0]
+        state["detected_uci"] = best_move.uci()
+        state["status_text"] = (f"Best guess: {engine.board.san(best_move)} ({best_move.uci()}) "
+                                f"score={best_score:.1f}. Confirm or pick another.")
+        print(f"[Game] Top candidates: {[(m.uci(), round(float(s), 1)) for s, m in top]}")
+    else:
+        state["status_text"] = "Type the move you played (e.g. e2e4) and press Confirm."
 
-<div class="grid">
-  <div class="card"><h2>📷 Camera + Grid Overlay</h2><img id="cam" src="/mask.mjpg"></div>
-  <div class="card"><h2>🔍 Top-Down Warped View</h2><img src="/warp.mjpg"></div>
-  <div class="card"><h2>🌡 Change Heatmap</h2><img src="/heatmap.mjpg"></div>
-  <div class="card">
-    <h2>📋 Move Log</h2>
-    <table class="log-table"><thead><tr><th>#</th><th>Side</th><th>Move</th><th>UCI</th></tr></thead>
-    <tbody id="log"></tbody></table>
-    <div class="fen" id="fen"></div>
-    <div id="candidates" class="candidates"></div>
-  </div>
-</div>
+    # Wait for user to confirm a move (they can pick from top candidates or type UCI)
+    state["phase"] = "CONFIRM"
+    while True:
+        wait_while(lambda: confirmed_move_uci[0] is None, gen)
+        chosen_uci = confirmed_move_uci[0].strip().lower()
+        confirmed_move_uci[0] = None
+        try:
+            chosen_move = chess.Move.from_uci(chosen_uci)
+        except ValueError:
+            state["status_text"] = f"'{chosen_uci}' is not a move like e2e4. Try again."
+            continue
+        if chosen_move not in engine.board.legal_moves:
+            # a pawn reaching the last rank without a piece letter: promote to a queen
+            promo = chess.Move(chosen_move.from_square, chosen_move.to_square, chess.QUEEN)
+            if chosen_move.promotion is None and promo in engine.board.legal_moves:
+                chosen_move = promo
+            else:
+                state["status_text"] = f"Move {chosen_uci} is illegal! Pick or type another."
+                print(f"[Game] Illegal move: {chosen_uci}")
+                continue
+        break
 
-<div class="card" style="margin-top:14px">
-  <h2>⚙ Adjust Grid Corners</h2>
-  <span>Step <select id="step"><option>1</option><option selected>2</option><option>5</option></select> px</span>
-  <div id="pads"></div>
-  <div style="margin-top:8px">
-    <button class="btn" onclick="rawToggle()">Toggle raw / mask</button>
-  </div>
-</div>
+    san_applied = engine.board.san(chosen_move)
+    engine.board.push(chosen_move)
+    state["move_log"].append({
+        "turn": len(state["move_log"]) + 1,
+        "uci": chosen_move.uci(), "san": san_applied, "side": "White"
+    })
+    print(f"[Game] Human confirmed: {san_applied} ({chosen_move.uci()})")
+    # Update baseline
+    if has_camera():
+        tracker.set_baseline(latest_warped[0])
 
-<script>
-const names=["Top-Left","Top-Right","Bottom-Right","Bottom-Left"];
-const pads=document.getElementById('pads');
-names.forEach((n,i)=>{
-  pads.insertAdjacentHTML('beforeend',`<div class="corner"><b>${n}</b><div class="pad">
-  <span></span><button class="btn" onclick="mv(${i},0,-1)">&#9650;</button><span></span>
-  <button class="btn" onclick="mv(${i},-1,0)">&#9664;</button><span></span><button class="btn" onclick="mv(${i},1,0)">&#9654;</button>
-  <span></span><button class="btn" onclick="mv(${i},0,1)">&#9660;</button><span></span></div></div>`);
-});
-function mv(i,dx,dy){const s=+document.getElementById('step').value;fetch(`/move?i=${i}&dx=${dx*s}&dy=${dy*s}`);}
-let raw=false;function rawToggle(){raw=!raw;document.getElementById('cam').src=raw?'/raw.mjpg':'/mask.mjpg';}
 
-// === API calls ===
-function captureBaseline(){fetch('/api/capture_baseline');}
-function humanMoved(){fetch('/api/human_moved');}
-function confirmMove(uci){fetch('/api/confirm_move?uci='+uci);}
-function confirmManual(){
-  const v=document.getElementById('manual_uci').value.trim();
-  if(v.length>=4) confirmMove(v);
-}
-function newGame(){fetch('/api/new_game').then(()=>location.reload());}
+def engine_turn(gen):
+    state["phase"] = "ENGINE_THINKING"
+    state["status_text"] = "Stockfish is thinking..."
+    print("[Game] Engine thinking...")
 
-// === Polling ===
-let lastPhase='';
-setInterval(()=>fetch('/api/state').then(r=>r.json()).then(d=>{
-  const pe=document.getElementById('phase');
-  pe.textContent=d.phase;
-  pe.className='phase phase-'+d.phase;
-  document.getElementById('status').textContent=d.status;
-  document.getElementById('fps').textContent=d.fps.toFixed(1)+' FPS | '+d.camera;
-  document.getElementById('fen').textContent='FEN: '+d.fen;
+    best_move = engine.get_best_engine_move()
+    if game_gen[0] != gen:
+        raise Restart
+    if best_move is None:
+        return
 
-  // Move log
-  const tb=document.getElementById('log');
-  let html='';
-  d.moves.forEach(m=>{
-    const cls=m.side==='White'?'white-move':'black-move';
-    html+=`<tr class="${cls}"><td>${m.turn}</td><td>${m.side}</td><td><b>${m.san}</b></td><td>${m.uci}</td></tr>`;
-  });
-  tb.innerHTML=html;
+    uci = best_move.uci()
+    san = engine.board.san(best_move)
+    state["engine_move"] = uci
+    state["status_text"] = f"Engine plays: {san} ({uci})"
+    print(f"[Game] Engine move: {san} ({uci})")
 
-  // Action buttons based on phase
-  const bar=document.getElementById('action-bar');
-  if(d.phase !== lastPhase){
-    lastPhase=d.phase;
-    if(d.phase==='BASELINE' || d.phase==='WAIT_REBASELINE'){
-      bar.innerHTML='<button class="btn btn-baseline" onclick="captureBaseline()">📸 Capture Baseline</button>';
-    } else if(d.phase==='WAITING_HUMAN'){
-      bar.innerHTML='<button class="btn btn-primary" onclick="humanMoved()">✅ I Moved!</button>';
-    } else if(d.phase==='CONFIRM'){
-      bar.innerHTML='';  // candidates rendered below
-    } else {
-      bar.innerHTML='';
-    }
-    bar.innerHTML+=' <button class="btn btn-danger" onclick="newGame()">🔄 New Game</button>';
-  }
+    waypoints = arm.generate_move_trajectory(engine.board, best_move)
+    state["arm_waypoints"] = waypoints
+    state["arm_step"] = 0
 
-  // Candidates (during CONFIRM phase)
-  const cdiv=document.getElementById('candidates');
-  if(d.phase==='CONFIRM' && d.candidates && d.candidates.length>0){
-    let ch='<b>Pick the correct move:</b><br>';
-    d.candidates.forEach(c=>{
-      ch+=`<button class="candidate-btn" onclick="confirmMove('${c.uci}')">${c.san} (${c.uci}) [${c.score}]</button> `;
-    });
-    ch+=`<br><input type="text" id="manual_uci" placeholder="e2e4" style="margin-top:6px">
-         <button class="btn btn-confirm" onclick="confirmManual()">Confirm UCI</button>`;
-    cdiv.innerHTML=ch;
-  } else {
-    cdiv.innerHTML='';
-  }
-}),700);
-</script></body></html>"""
+    ok, san_applied = engine.apply_move(best_move)
+    if ok:
+        state["move_log"].append({
+            "turn": len(state["move_log"]) + 1,
+            "uci": uci, "san": san_applied, "side": "Black"
+        })
+
+    run_arm(waypoints, san, gen)
+
+    if not has_camera():
+        return
+    # Wait for re-baseline after engine move
+    time.sleep(1)
+    state["status_text"] = f"Engine played {san}. Press '📸 Re-Baseline' then your turn!"
+    state["phase"] = "WAIT_REBASELINE"
+    wait_while(lambda: state["phase"] == "WAIT_REBASELINE", gen)
+
+
+def run_arm(waypoints, san, gen):
+    """Plays the waypoints on the gantry. On a failure, waits for Resume or Done-by-hand."""
+    start = 0
+    while True:
+        state["phase"] = "ARM_MOVING"
+        state["status_text"] = f"Robot playing {san}..."
+        gantry.busy_reason = f"the robot is playing {san}"
+        try:
+            def on_step(i, pt):
+                state["arm_step"] = start + i
+                state["status_text"] = f"Robot playing {san}: {pt['desc']}"
+            arm.execute_waypoints(waypoints[start:], on_step=on_step)
+            state["arm_step"] = len(waypoints)
+            return
+        except GantryError as e:
+            error = str(e)
+            print(f"[Game] Arm error: {error}")
+            start = state["arm_step"]
+        finally:
+            gantry.busy_reason = None
+
+        state["phase"] = "ARM_ERROR"
+        state["status_text"] = (f"Robot stopped during {san}: {error}. Fix it (Unlock / Home all), "
+                                f"then Resume - or finish the move by hand and press Done.")
+        arm_choice[0] = None
+        wait_while(lambda: arm_choice[0] is None, gen)
+        if arm_choice[0] == "skip":
+            return
+
+
+# ───── HTTP server ─────
+SAFE_WHILE_BUSY = {"stop", "!", "estop", "?", "status", "cfg", "help"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -439,63 +361,76 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        q = parse_qs(u.query)
 
         if u.path in ("/", "/index.html"):
-            self._send(200, "text/html", PAGE.encode())
+            with open(DASHBOARD, "rb") as f:
+                self._send(200, "text/html; charset=utf-8", f.read())
 
         elif u.path == "/api/state":
-            fen = engine.board.fen() if engine else "starting..."
+            board = engine.board if engine else chess.Board()
+            last = board.move_stack[-1].uci() if board.move_stack else None
             body = json.dumps({
                 "phase": state["phase"],
                 "status": state["status_text"],
-                "fps": state["fps"],
+                "fps": round(state["fps"], 1),
                 "camera": state["camera"],
-                "fen": fen,
+                "has_camera": has_camera(),
+                "fen": board.fen(),
+                "turn": "White" if board.turn == chess.WHITE else "Black",
+                "last_move": last,
                 "moves": state["move_log"],
                 "detected": state["detected_uci"],
                 "engine_move": state["engine_move"],
+                "engine": "stockfish" if engine and engine.engine else "fallback (first legal move)",
                 "candidates": state["top_candidates"],
+                "waypoints": state["arm_waypoints"],
+                "arm_step": state["arm_step"],
+                "gantry": gantry.info(),
             })
             self._send(200, "application/json", body.encode())
 
         elif u.path == "/api/capture_baseline":
             warp = latest_warped[0]
-            if warp is not None:
+            if warp is not None and camera_enabled[0]:
                 tracker.set_baseline(warp)
                 print("[API] Baseline captured!")
-                state["status_text"] = "Baseline captured! White to move."
-                if state["phase"] in ("BASELINE", "WAIT_REBASELINE"):
-                    state["phase"] = "WAITING_HUMAN"
+                state["status_text"] = "Baseline captured!"
+            if state["phase"] in ("BASELINE", "WAIT_REBASELINE"):
+                state["phase"] = "WAITING_HUMAN"
             self._send(200, "text/plain", b"ok")
 
         elif u.path == "/api/human_moved":
             print("[API] Human says: I moved!")
-            human_moved_event.set()
+            human_moved[0] = True
             self._send(200, "text/plain", b"ok")
 
         elif u.path == "/api/confirm_move":
-            q = parse_qs(u.query)
             uci = q.get("uci", [None])[0]
             if uci:
                 confirmed_move_uci[0] = uci
                 print(f"[API] Move confirmed: {uci}")
             self._send(200, "text/plain", b"ok")
 
-        elif u.path == "/api/new_game":
-            if engine:
-                engine.board.reset()
-                state["move_log"].clear()
-                state["engine_move"] = None
-                state["detected_uci"] = ""
-                state["top_candidates"] = []
-                state["phase"] = "BASELINE"
-                state["status_text"] = "New game! Press 📸 Capture Baseline."
-                human_moved_event.clear()
-                confirmed_move_uci[0] = None
+        elif u.path in ("/api/arm_resume", "/api/arm_skip"):
+            arm_choice[0] = "resume" if u.path.endswith("resume") else "skip"
             self._send(200, "text/plain", b"ok")
 
+        elif u.path == "/api/new_game":
+            print("[API] New game")
+            game_gen[0] += 1
+            if state["phase"] != "ARM_MOVING":      # a robot move in progress finishes first
+                state["phase"] = "INIT"
+                state["status_text"] = "Starting a new game..."
+            self._send(200, "text/plain", b"ok")
+
+        elif u.path == "/api/calibration":
+            self._send(200, "application/json", json.dumps(load_calibration()).encode())
+
+        elif u.path == "/api/serial/events":
+            self._serial_events()
+
         elif u.path == "/move":
-            q = parse_qs(u.query)
             i, dx, dy = int(q["i"][0]), float(q["dx"][0]), float(q["dy"][0])
             with lock:
                 corners[i] = corners[i] + np.array([dx, dy], dtype=np.float32)
@@ -522,23 +457,88 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, "text/plain", b"not found")
 
+    def do_POST(self):
+        u = urlparse(self.path)
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(errors="replace")
+
+        if u.path == "/api/serial/send":
+            # Raw text for the firmware, newline-terminated; "!" alone is the e-stop.
+            if gantry.busy_reason:
+                words = {ln.split()[0].lower() for ln in body.replace("!", "\n!\n").splitlines() if ln.strip()}
+                if not words <= SAFE_WHILE_BUSY:
+                    self._send(409, "text/plain", f"busy - {gantry.busy_reason}".encode())
+                    return
+            gantry.send(body)
+            self._send(200, "text/plain", b"ok")
+
+        elif u.path == "/api/calibration":
+            try:
+                cal = save_calibration(json.loads(body))
+            except ValueError as e:
+                self._send(400, "text/plain", str(e).encode())
+                return
+            print(f"[API] Calibration saved: {cal}")
+            self._send(200, "application/json", json.dumps(cal).encode())
+
+        else:
+            self._send(404, "text/plain", b"not found")
+
+    def _serial_events(self):
+        """Every serial line from the board, as Server-Sent Events."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        q = gantry.subscribe()
+        try:
+            for line in list(gantry.replay.values()):
+                self.wfile.write(f"data: {line}\n\n".encode())
+            self.wfile.flush()
+            while True:
+                try:
+                    line = q.get(timeout=15)
+                    self.wfile.write(f"data: {line}\n\n".encode())
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            gantry.unsubscribe(q)
+
     def _send(self, code, ctype, body):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
 
 class ThreadedServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
+    allow_reuse_address = True
 
 
 if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description="Chess robot game server + dashboard")
+    ap.add_argument("--port", type=int, default=PORT, help="web port (default 8080)")
+    ap.add_argument("--serial", help="Arduino serial port (default: auto-detect)")
+    ap.add_argument("--sim", action="store_true", help="use the built-in robot simulator")
+    ap.add_argument("--camera", type=int, help="camera index (default: first that works)")
+    ap.add_argument("--no-camera", action="store_true", help="no camera: type the moves you play")
+    args = ap.parse_args()
+
     print("=" * 50)
-    print("  CHESS ROBOT - Game Server v2")
+    print("  CHESS ROBOT - Game Server v3 (gantry)")
     print("=" * 50)
-    threading.Thread(target=capture_loop, daemon=True).start()
+    gantry = GantryLink(port=args.serial, simulate=args.sim)
+    camera_index[0] = args.camera
+    if args.no_camera:
+        camera_enabled[0] = False
+        state["camera"] = "disabled (--no-camera)"
+    else:
+        threading.Thread(target=capture_loop, daemon=True).start()
     threading.Thread(target=game_loop, daemon=True).start()
-    print(f"Dashboard: http://0.0.0.0:{PORT}", flush=True)
-    ThreadedServer(("0.0.0.0", PORT), Handler).serve_forever()
+    print(f"Dashboard: http://localhost:{args.port}", flush=True)
+    ThreadedServer(("0.0.0.0", args.port), Handler).serve_forever()

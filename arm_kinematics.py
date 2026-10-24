@@ -1,231 +1,196 @@
 """
-Arm Kinematics & Coordinate Solver Module
-Translates chess moves (e.g. 'e2 to e4') into physical (X, Y, Z) millimeter trajectories
-and waypoint commands for the robotic arm.
+Gantry Kinematics & Move Planner Module
+Translates chess moves (e.g. 'e2 to e4') into waypoints for the 3-axis
+Cartesian gantry (X / Y / Z steppers + servo gripper) and runs them on
+firmware/chess_robot/chess_robot.ino through gantry.GantryLink.
+
+All coordinates are machine positions in motor steps, measured from the
+limit switches after homing. They come from the board calibration in
+gantry_calibration.json, which the dashboard's Board calibration card writes
+(jog over a1 / h8 / park, press "= here", Save).
 """
 
-import chess
-import config
+import json
+import os
 import time
 
+import chess
+
+import config
+
+CAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gantry_calibration.json")
+
+DEFAULT_CALIBRATION = {
+    "a1": [4000, 4000],       # centre of a1 (x, y steps)
+    "h8": [26400, 26400],     # centre of h8
+    "filesAlongY": False,     # True when files a..h run along the Y axis
+    "zTravel": 0,             # Z that clears every piece while moving
+    "zPick": 8000,            # Z to grab a piece
+    "zPlace": None,           # Z to release a piece (None = same as zPick)
+    "park": [1000, 1000],     # where the gripper waits between moves
+    "grave0": None,           # centre of capture slot 0 (None = one square past rank 8)
+}
+
+
+def load_calibration():
+    cal = dict(DEFAULT_CALIBRATION)
+    try:
+        with open(CAL_FILE) as f:
+            cal.update({k: v for k, v in json.load(f).items() if k in DEFAULT_CALIBRATION})
+    except (OSError, ValueError):
+        pass
+    return cal
+
+
+def save_calibration(new):
+    cal = load_calibration()
+    cal.update({k: v for k, v in new.items() if k in DEFAULT_CALIBRATION})
+    with open(CAL_FILE, "w") as f:
+        json.dump(cal, f, indent=2)
+    return cal
+
+
 class ArmKinematics:
-    def __init__(self,
-                 square_size_mm=config.SQUARE_SIZE_MM,
-                 origin_x=config.BOARD_ORIGIN_X_MM,
-                 origin_y=config.BOARD_ORIGIN_Y_MM):
-        self.square_size_mm = square_size_mm
-        self.origin_x = origin_x
-        self.origin_y = origin_y
-        self.serial_conn = None
-        self.init_serial()
+    def __init__(self, gantry=None):
+        if gantry is None:
+            from gantry import GantryLink
+            gantry = GantryLink()
+        self.gantry = gantry
+        self.cal = load_calibration()
 
-    def init_serial(self):
-        """Initializes serial connection to Arduino Uno if available."""
-        import glob
-        port = config.SERIAL_PORT
-        if port is None:
-            # Check for Arduino Uno standard ports
-            candidates = glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*")
-            if candidates:
-                port = candidates[0]
-                print(f"[ArmKinematics] Auto-detected Arduino Uno on: {port}")
+    # ---------- geometry ----------
+    def _vectors(self):
+        a1, h8 = self.cal["a1"], self.cal["h8"]
+        dx, dy = (h8[0] - a1[0]) / 7.0, (h8[1] - a1[1]) / 7.0
+        if self.cal["filesAlongY"]:
+            return (0.0, dy), (dx, 0.0)       # file vector, rank vector
+        return (dx, 0.0), (0.0, dy)
 
-        if port:
-            try:
-                import serial
-                self.serial_conn = serial.Serial(port, config.SERIAL_BAUDRATE, timeout=1)
-                time.sleep(2.0)  # Allow Arduino bootloader to initialize
-                print(f"[ArmKinematics] Serial connection established with Arduino Uno on {port}")
-            except Exception as e:
-                print(f"[ArmKinematics] Serial port {port} unavailable ({e}). Running in simulation mode.")
-                self.serial_conn = None
-        else:
-            print("[ArmKinematics] Arduino Uno not currently plugged into USB. Running in simulation mode.")
+    def _cell(self, file_idx, rank_idx, origin=None):
+        fv, rv = self._vectors()
+        ox, oy = origin or self.cal["a1"]
+        return (round(ox + file_idx * fv[0] + rank_idx * rv[0]),
+                round(oy + file_idx * fv[1] + rank_idx * rv[1]))
 
-    def square_to_cartesian(self, square_name_or_int, z_mm=config.ARM_SAFE_HOVER_Z):
+    def square_to_steps(self, square_name_or_int):
+        """Machine (x, y) in steps of a square's centre, e.g. 'e2' or chess.E2."""
+        sq = chess.parse_square(square_name_or_int) if isinstance(square_name_or_int, str) else square_name_or_int
+        return self._cell(chess.square_file(sq), chess.square_rank(sq))
+
+    def capture_slot_to_steps(self, slot):
         """
-        Converts a chess square (e.g. 'e2' or chess.E2) to physical Cartesian (X, Y, Z) in mm.
-        Base origin (0, 0) is at the robot arm base.
-        Square a1 is located at (origin_x, origin_y).
+        Capture boxes 0..31 sit in the 4 mat columns past rank 8 (see grid_mask):
+        slot k is in column 8 + k // 8, row (file) k % 8.
         """
-        if isinstance(square_name_or_int, str):
-            sq = chess.parse_square(square_name_or_int)
-        else:
-            sq = square_name_or_int
+        slot = max(0, min(31, slot))
+        if self.cal["grave0"]:
+            return self._cell(slot % 8, slot // 8, origin=self.cal["grave0"])
+        return self._cell(slot % 8, 8 + slot // 8)
 
-        file_idx = chess.square_file(sq)  # 0 (a) to 7 (h)
-        rank_idx = chess.square_rank(sq)  # 0 (1) to 7 (8)
-
-        # Calculate millimeter center of the square
-        x_mm = self.origin_x + (file_idx * self.square_size_mm)
-        y_mm = self.origin_y + (rank_idx * self.square_size_mm)
-
-        return round(x_mm, 2), round(y_mm, 2), round(z_mm, 2)
-
+    # ---------- planning ----------
     def generate_move_trajectory(self, board, move):
         """
-        Generates the complete sequence of physical 3D waypoints and gripper actions.
-        Ensures the arm lifts high enough so it never knocks over other pieces!
-        
-        Returns a list of structured action dictionaries:
-        [
-            {"action": "MOVE", "x": 150.0, "y": 100.0, "z": 90.0, "gripper": "OPEN", "note": "..."},
-            ...
-        ]
+        Plans the full pick-and-place sequence for `move` on `board` (the position
+        BEFORE the move): captures go to the next free capture slot first, castling
+        also moves the rook, then the gripper parks.
+
+        Returns a list of waypoints:
+            {"action": "MOVE", "x": steps, "y": steps, "z": steps, "gripper": "OPEN"|"GRIP", "desc": "..."}
+        The gripper state applies once the gantry reaches the point.
         """
+        self.cal = load_calibration()
+        z_travel = self.cal["zTravel"]
+        z_pick = self.cal["zPick"]
+        z_place = self.cal["zPlace"] if self.cal["zPlace"] is not None else z_pick
+
         waypoints = []
-        is_capture = board.is_capture(move)
-        is_castling = board.is_castling(move)
-        is_en_passant = board.is_en_passant(move)
 
-        from_sq = move.from_square
-        to_sq = move.to_square
+        def pick(x, y, name):
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": f"Hover above {name}"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_pick, "gripper": "GRIP", "desc": f"Lower and GRIP piece at {name}"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": "Lift piece to safe travel height"})
 
-        from_name = chess.square_name(from_sq)
-        to_name = chess.square_name(to_sq)
+        def place(x, y, name):
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": f"Transit above {name}"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_place, "gripper": "OPEN", "desc": f"Place and RELEASE piece at {name}"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": "Clear piece"})
 
-        print(f"\n[ArmKinematics] Generating trajectory for move: {from_name} -> {to_name}")
+        from_sq, to_sq = move.from_square, move.to_square
+        from_name, to_name = chess.square_name(from_sq), chess.square_name(to_sq)
+        print(f"\n[ArmKinematics] Planning move: {from_name} -> {to_name}")
 
-        # -------------------------------------------------------------
-        # STEP 1: Handle Enemy Piece Capture (Remove to Graveyard)
-        # -------------------------------------------------------------
-        if is_capture:
-            # For en passant, captured pawn is on the same file as to_sq, but previous rank
-            if is_en_passant:
-                cap_file = chess.square_file(to_sq)
-                cap_rank = chess.square_rank(from_sq)
-                cap_sq = chess.square(cap_file, cap_rank)
+        # STEP 1: captured piece -> next free capture slot
+        if board.is_capture(move):
+            if board.is_en_passant(move):
+                cap_sq = chess.square(chess.square_file(to_sq), chess.square_rank(from_sq))
             else:
                 cap_sq = to_sq
+            slot = 32 - len(board.piece_map())   # pieces already off the board
+            pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq))
+            place(*self.capture_slot_to_steps(slot), f"capture slot {slot}")
 
-            cap_x, cap_y, _ = self.square_to_cartesian(cap_sq)
-            victim = board.piece_at(cap_sq)
-            graveyard = config.GRAVEYARD_WHITE_PIECES if victim and victim.color == chess.WHITE else config.GRAVEYARD_BLACK_PIECES
+        # STEP 2 + 3: the moving piece
+        pick(*self.square_to_steps(from_sq), from_name)
+        place(*self.square_to_steps(to_sq), to_name)
+        if move.promotion:
+            waypoints[-1]["desc"] += f" (promotion: swap it for a {chess.piece_name(move.promotion)} by hand)"
 
-            # 1a. Hover above captured piece
-            waypoints.append({
-                "action": "MOVE", "x": cap_x, "y": cap_y, "z": config.ARM_SAFE_HOVER_Z,
-                "gripper": "OPEN", "desc": f"Hover above captured piece at {chess.square_name(cap_sq)}"
-            })
-            # 1b. Lower to grasp
-            waypoints.append({
-                "action": "MOVE", "x": cap_x, "y": cap_y, "z": config.ARM_PICKUP_Z,
-                "gripper": "GRIP", "desc": "Lower and GRIP captured piece"
-            })
-            # 1c. Lift to safe height
-            waypoints.append({
-                "action": "MOVE", "x": cap_x, "y": cap_y, "z": config.ARM_SAFE_HOVER_Z,
-                "gripper": "GRIP", "desc": "Lift captured piece"
-            })
-            # 1d. Move to graveyard bin
-            waypoints.append({
-                "action": "MOVE", "x": graveyard[0], "y": graveyard[1], "z": config.ARM_SAFE_HOVER_Z,
-                "gripper": "GRIP", "desc": "Transport to graveyard bin"
-            })
-            # 1e. Lower and release
-            waypoints.append({
-                "action": "MOVE", "x": graveyard[0], "y": graveyard[1], "z": graveyard[2],
-                "gripper": "OPEN", "desc": "Release in graveyard"
-            })
-            # 1f. Lift back to safe height
-            waypoints.append({
-                "action": "MOVE", "x": graveyard[0], "y": graveyard[1], "z": config.ARM_SAFE_HOVER_Z,
-                "gripper": "OPEN", "desc": "Lift arm"
-            })
+        # STEP 4: castling also moves the rook
+        if board.is_castling(move):
+            rook_from, rook_to = {
+                chess.G1: (chess.H1, chess.F1), chess.C1: (chess.A1, chess.D1),
+                chess.G8: (chess.H8, chess.F8), chess.C8: (chess.A8, chess.D8),
+            }[to_sq]
+            pick(*self.square_to_steps(rook_from), f"rook on {chess.square_name(rook_from)}")
+            place(*self.square_to_steps(rook_to), chess.square_name(rook_to))
 
-        # -------------------------------------------------------------
-        # STEP 2: Pick Up Moving Piece
-        # -------------------------------------------------------------
-        x1, y1, _ = self.square_to_cartesian(from_sq)
-        x2, y2, _ = self.square_to_cartesian(to_sq)
-
-        # 2a. Hover above source square
-        waypoints.append({
-            "action": "MOVE", "x": x1, "y": y1, "z": config.ARM_SAFE_HOVER_Z,
-            "gripper": "OPEN", "desc": f"Hover above {from_name}"
-        })
-        # 2b. Lower and grip
-        waypoints.append({
-            "action": "MOVE", "x": x1, "y": y1, "z": config.ARM_PICKUP_Z,
-            "gripper": "GRIP", "desc": f"Lower and GRIP piece at {from_name}"
-        })
-        # 2c. Lift to safe travel height
-        waypoints.append({
-            "action": "MOVE", "x": x1, "y": y1, "z": config.ARM_SAFE_HOVER_Z,
-            "gripper": "GRIP", "desc": "Lift piece to safe transit height"
-        })
-
-        # -------------------------------------------------------------
-        # STEP 3: Transit and Place at Destination
-        # -------------------------------------------------------------
-        # 3a. Transit above destination
-        waypoints.append({
-            "action": "MOVE", "x": x2, "y": y2, "z": config.ARM_SAFE_HOVER_Z,
-            "gripper": "GRIP", "desc": f"Transit above {to_name}"
-        })
-        # 3b. Lower and release
-        waypoints.append({
-            "action": "MOVE", "x": x2, "y": y2, "z": config.ARM_PLACE_Z,
-            "gripper": "OPEN", "desc": f"Place and RELEASE piece at {to_name}"
-        })
-        # 3c. Lift arm to safe height
-        waypoints.append({
-            "action": "MOVE", "x": x2, "y": y2, "z": config.ARM_SAFE_HOVER_Z,
-            "gripper": "OPEN", "desc": "Clear piece"
-        })
-
-        # -------------------------------------------------------------
-        # STEP 4: Handle Castling (Move the Rook as well)
-        # -------------------------------------------------------------
-        if is_castling:
-            if to_sq == chess.G1:   # White kingside
-                rook_from, rook_to = chess.H1, chess.F1
-            elif to_sq == chess.C1: # White queenside
-                rook_from, rook_to = chess.A1, chess.D1
-            elif to_sq == chess.G8: # Black kingside
-                rook_from, rook_to = chess.H8, chess.F8
-            elif to_sq == chess.C8: # Black queenside
-                rook_from, rook_to = chess.A8, chess.D8
-
-            rx1, ry1, _ = self.square_to_cartesian(rook_from)
-            rx2, ry2, _ = self.square_to_cartesian(rook_to)
-            rook_move_pts = [
-                {"action": "MOVE", "x": rx1, "y": ry1, "z": config.ARM_SAFE_HOVER_Z, "gripper": "OPEN", "desc": "Hover Rook"},
-                {"action": "MOVE", "x": rx1, "y": ry1, "z": config.ARM_PICKUP_Z, "gripper": "GRIP", "desc": "Grip Rook"},
-                {"action": "MOVE", "x": rx1, "y": ry1, "z": config.ARM_SAFE_HOVER_Z, "gripper": "GRIP", "desc": "Lift Rook"},
-                {"action": "MOVE", "x": rx2, "y": ry2, "z": config.ARM_SAFE_HOVER_Z, "gripper": "GRIP", "desc": "Transit Rook"},
-                {"action": "MOVE", "x": rx2, "y": ry2, "z": config.ARM_PLACE_Z, "gripper": "OPEN", "desc": "Place Rook"},
-                {"action": "MOVE", "x": rx2, "y": ry2, "z": config.ARM_SAFE_HOVER_Z, "gripper": "OPEN", "desc": "Clear Rook"},
-            ]
-            waypoints.extend(rook_move_pts)
-
-        # -------------------------------------------------------------
-        # STEP 5: Return to Rest / Parking Position
-        # -------------------------------------------------------------
-        rx, ry, rz = config.ARM_REST_POSITION
-        waypoints.append({
-            "action": "MOVE", "x": rx, "y": ry, "z": rz,
-            "gripper": "OPEN", "desc": "Return to parking home position"
-        })
-
+        # STEP 5: park
+        px, py = self.cal["park"]
+        waypoints.append({"action": "MOVE", "x": px, "y": py, "z": z_travel, "gripper": "OPEN", "desc": "Return to park position"})
         return waypoints
 
-    def execute_waypoints(self, waypoints):
+    # ---------- execution ----------
+    def execute_waypoints(self, waypoints, on_step=None):
         """
-        Sends the waypoint list as G-code or Serial commands to the arm controller.
-        Format: G1 X{x} Y{y} Z{z} F3000
-                M3 (Grip) / M5 (Release)
+        Runs the waypoints on the gantry, one command at a time. Z moves on its own:
+        lifting happens before the XY move, lowering after it, so the gripper never
+        drags across the pieces. Raises gantry.GantryError if the robot is not homed,
+        rejects a command, alarms, or is stopped part-way.
         """
-        for i, pt in enumerate(waypoints):
-            gcode = f"G1 X{pt['x']:.1f} Y{pt['y']:.1f} Z{pt['z']:.1f}"
-            grip_cmd = "M3 (GRIP)" if pt["gripper"] == "GRIP" else "M5 (RELEASE)"
-            full_cmd = f"{gcode} {grip_cmd}"
-            
-            print(f"  [{i+1}/{len(waypoints)}] {pt['desc']} -> {full_cmd}")
+        from gantry import GantryError
 
-            if self.serial_conn is not None:
-                self.serial_conn.write(f"{full_cmd}\n".encode())
-                # Wait for OK from controller
-                line = self.serial_conn.readline().decode().strip()
-            else:
-                time.sleep(0.05)  # Fast simulated execution
+        g = self.gantry
+        g.wait_idle(timeout=30)
+        st = g.status
+        if st is None or st["homed"] != 7:
+            raise GantryError("robot is not homed - press Home all on the dashboard first")
+
+        z_travel = self.cal["zTravel"]
+        grip = None
+        for i, pt in enumerate(waypoints):
+            if on_step:
+                on_step(i, pt)
+            print(f"  [{i + 1}/{len(waypoints)}] {pt['desc']} -> x {pt['x']} y {pt['y']} z {pt['z']} {pt['gripper']}")
+            lifting = pt["z"] == z_travel
+            if lifting:
+                self._move(z=pt["z"])
+            self._move(x=pt["x"], y=pt["y"])
+            if not lifting:
+                self._move(z=pt["z"])
+            if pt["gripper"] != grip:
+                g.grip("close" if pt["gripper"] == "GRIP" else "open")
+                time.sleep(0.25)   # let the jaws settle before lifting
+                grip = pt["gripper"]
+
+    def _move(self, x=None, y=None, z=None):
+        from gantry import GantryError
+
+        want = [x, y, z]
+        st = self.gantry.status
+        if st and all(w is None or w == p for w, p in zip(want, st["pos"])):
+            return
+        self.gantry.move(x=x, y=y, z=z)
+        pos = self.gantry.status["pos"]
+        for axis, w, p in zip("XYZ", want, pos):
+            if w is not None and w != p:
+                raise GantryError(f"{axis} stopped at {p} instead of {w} (stopped, or outside max travel)")

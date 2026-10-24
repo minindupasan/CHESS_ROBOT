@@ -1,0 +1,2559 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChessBot Control</title>
+<style>
+:root {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface: #1a1a19;
+  --surface-2: #222220;
+  --surface-3: #2c2c2a;
+  --ink: #f0efec;
+  --ink-2: #c3c2b7;
+  --muted: #898781;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255, 255, 255, 0.10);
+  --x: #3987e5;
+  --y: #d95926;
+  --z: #199e70;
+  --good: #0ca30c;
+  --warn: #fab219;
+  --serious: #ec835a;
+  --crit: #d03b3b;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button {
+  font: inherit; color: var(--ink); background: var(--surface-3); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: none;
+}
+button:hover { background: #353532; }
+button:active { background: #41413d; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+button.primary { background: #1c5cab; border-color: #256abf; }
+button.primary:hover { background: #256abf; }
+button.small { padding: 4px 8px; font-size: 12px; }
+input, select {
+  font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; min-width: 0;
+}
+input[type=number] { font-family: var(--mono); }
+input[type=checkbox] { accent-color: var(--x); }
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--x); outline-offset: 1px; }
+label { color: var(--ink-2); }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+
+/* ---------- Top bar ---------- */
+.top {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; background: rgba(13, 13, 13, .92); backdrop-filter: blur(6px); border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 700; letter-spacing: .02em; margin-right: 6px; }
+.brand small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  background: var(--surface-3); font-size: 12px; font-weight: 600; letter-spacing: .05em;
+}
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill.IDLE::before { background: var(--good); }
+.pill.RUN::before, .pill.HOME::before { background: var(--warn); }
+.pill.ALARM { background: rgba(208, 59, 59, .25); color: #ffb4b4; }
+.pill.ALARM::before { background: var(--crit); }
+.spacer { flex: 1; }
+.estop {
+  background: #b3261e; border-color: #e34948; font-weight: 800; letter-spacing: .08em;
+  padding: 10px 20px; border-radius: 999px; box-shadow: 0 0 0 3px rgba(208, 59, 59, .3);
+}
+.estop:hover { background: #d03b3b; }
+#btnUnlock { background: #6b4e00; border-color: var(--warn); }
+
+.banner { display: none; margin: 12px 12px 0; padding: 10px 14px; border-radius: 10px; border: 1px solid; align-items: center; gap: 10px; }
+.banner.show { display: flex; }
+.banner.alarm { background: rgba(208, 59, 59, .14); border-color: rgba(208, 59, 59, .6); }
+.banner.task { background: rgba(57, 135, 229, .12); border-color: rgba(57, 135, 229, .5); }
+.banner.warn { background: rgba(250, 178, 25, .10); border-color: rgba(250, 178, 25, .5); }
+.banner .msg { flex: 1; }
+
+/* ---------- Layout ---------- */
+.layout { display: grid; grid-template-columns: 330px minmax(0, 1fr) 350px; gap: 12px; padding: 12px; }
+.col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.bottom { grid-column: 1 / -1; }
+@media (min-width: 1321px) {
+  /* keep the tall right column from stretching the board row */
+  .side { position: sticky; top: 64px; align-self: start; max-height: calc(100vh - 76px); overflow-y: auto; scrollbar-width: thin; }
+}
+@media (max-width: 1320px) {
+  .layout { grid-template-columns: 320px minmax(0, 1fr); }
+  .side { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+}
+@media (max-width: 820px) {
+  .layout { grid-template-columns: minmax(0, 1fr); padding: 12px 8px; }
+}
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; min-width: 0; }
+.card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row + .row { margin-top: 8px; }
+.grow { flex: 1; }
+details { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+summary { cursor: pointer; color: var(--ink-2); font-weight: 600; font-size: 13px; padding: 2px 0; }
+.hint { font-size: 12px; color: var(--muted); }
+
+/* ---------- Axis cards ---------- */
+.axis { border-left: 3px solid var(--c); }
+.axis-head { display: flex; align-items: center; gap: 8px; }
+.axis-name { font-size: 18px; font-weight: 800; color: var(--c); width: 22px; }
+.badge {
+  font-size: 11px; font-weight: 700; letter-spacing: .05em; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-3); color: var(--ink-2);
+}
+.badge.good { background: rgba(12, 163, 12, .18); color: #7ddc7d; }
+.badge.bad { background: rgba(208, 59, 59, .2); color: #ffb4b4; }
+.badge.warn { background: rgba(250, 178, 25, .15); color: #ffd27a; }
+.led { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); font-weight: 600; margin-left: auto; }
+.led::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #3a3a37; box-shadow: inset 0 0 0 1px var(--border); }
+.led.on { color: #ffd27a; }
+.led.on::before { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.axis-pos { display: flex; align-items: baseline; gap: 6px; margin: 6px 0 2px; }
+.big { font-size: 28px; font-weight: 600; }
+.unit { color: var(--muted); }
+.axis-meta { display: flex; gap: 12px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.axis-meta b { color: var(--ink-2); font-weight: 500; }
+.travel { position: relative; height: 6px; margin: 10px 0; background: var(--surface-3); border-radius: 3px; overflow: hidden; }
+.travel-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; background: var(--c); border-radius: 3px; }
+.travel-tgt { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); opacity: .6; }
+.jog { display: grid; grid-template-columns: 1fr .8fr .8fr 1fr; gap: 6px; }
+.jog button { padding: 9px 4px; }
+.jog .hold { font-weight: 700; }
+.goto { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; margin-top: 8px; }
+
+/* ---------- Visualisation ---------- */
+.viz-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.viz-head h2 { margin: 0; }
+.opts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-left: auto; }
+.opts label { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.viz-body { display: flex; gap: 10px; height: min(64vh, 660px); min-height: 360px; }
+#board { flex: 1; min-width: 0; width: 100%; height: 100%; border-radius: 8px; background: #141413; cursor: crosshair; }
+#zgauge { width: 120px; flex: none; height: 100%; border-radius: 8px; background: #141413; }
+@media (max-width: 560px) {
+  .viz-body { height: 420px; }
+  #zgauge { width: 80px; }
+}
+.viz-foot { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+/* ---------- Side panels ---------- */
+.kv { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 8px; align-items: center; font-size: 13px; }
+.kv input { width: 100%; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+input[type=range] { width: 100%; accent-color: var(--x); }
+.sq { width: 64px; text-transform: lowercase; font-family: var(--mono); }
+.results {
+  margin-top: 10px; max-height: 220px; overflow: auto; font-family: var(--mono); font-size: 12px;
+  background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+}
+.results:empty::before { content: "Test results appear here"; color: var(--muted); }
+.results .ok { color: #7ddc7d; }
+.results .bad { color: #ffb4b4; }
+.test { margin-top: 0; padding: 8px 0; }
+.test + .test { border-top: 1px solid var(--border); }
+.test .row { margin-top: 6px; }
+.test input[type=number] { width: 80px; }
+
+/* ---------- Bottom tabs ---------- */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: -4px -4px 12px; padding: 0 4px; }
+.tab { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--muted); font-weight: 600; }
+.tab:hover { background: none; color: var(--ink-2); }
+.tab.active { color: var(--ink); border-bottom-color: var(--x); }
+.pane { display: none; }
+.pane.active { display: block; }
+.charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+.chart h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.legend { display: inline-flex; gap: 10px; font-weight: 400; font-size: 12px; color: var(--ink-2); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 3px; border-radius: 2px; background: var(--c); margin-right: 5px; vertical-align: middle; }
+.chart canvas { width: 100%; height: 220px; display: block; background: #141413; border-radius: 8px; }
+#console {
+  height: 300px; overflow: auto; background: var(--page); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all;
+}
+#console .tx { color: #86b6ef; }
+#console .err { color: #ff9a9a; }
+#console .alarm { color: #ff9a9a; font-weight: 700; }
+#console .ok { color: var(--muted); }
+#console .sys { color: #ffd27a; }
+#console .st { color: #5d5c57; }
+#console .home { color: #7ddc7d; }
+.console-in { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 8px; }
+.console-in input { font-family: var(--mono); }
+.cfg-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cfg-table th, .cfg-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.cfg-table th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.cfg-table td:first-child { color: var(--ink-2); white-space: nowrap; }
+.cfg-table input[type=number], .cfg-table select { width: 100%; max-width: 150px; }
+.cfg-table .hint { display: block; margin-top: 2px; }
+.table-wrap { overflow-x: auto; }
+.toast {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--surface-3);
+  border: 1px solid var(--border); padding: 10px 16px; border-radius: 10px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 50;
+}
+.toast.show { opacity: 1; }
+kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* ---------- Game ---------- */
+.pill.g-WAITING_HUMAN::before, .pill.g-CONFIRM::before, .pill.g-BASELINE::before, .pill.g-WAIT_REBASELINE::before { background: var(--x); }
+.pill.g-ENGINE_THINKING::before, .pill.g-ARM_MOVING::before, .pill.g-DETECTING::before { background: var(--warn); }
+.pill.g-ARM_ERROR { background: rgba(208, 59, 59, .25); color: #ffb4b4; }
+.pill.g-ARM_ERROR::before { background: var(--crit); }
+.pill.g-GAME_OVER::before { background: var(--good); }
+.game-status { margin: 0 0 10px; font-size: 15px; color: var(--ink); min-height: 1.4em; }
+.arm-bar { height: 6px; background: var(--surface-3); border-radius: 3px; overflow: hidden; margin: -2px 0 10px; }
+.arm-bar div { height: 100%; width: 0; background: var(--warn); border-radius: 3px; transition: width .3s; }
+.cands { display: flex; gap: 6px; flex-wrap: wrap; }
+.cands button { font-family: var(--mono); }
+.cands button.best { border-color: var(--x); }
+.cands small { color: var(--muted); margin-left: 4px; }
+.game-grid { display: grid; grid-template-columns: 1fr 1.4fr; gap: 12px; margin-top: 12px; }
+@media (max-width: 560px) { .game-grid { grid-template-columns: 1fr; } }
+.game-grid h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.moves, .plan {
+  height: 170px; overflow: auto; margin: 0; background: var(--page); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 8px; font-size: 12px;
+}
+.moves { font-family: var(--mono); display: grid; grid-template-columns: 2.2em 1fr 1fr; gap: 2px 6px; align-content: start; }
+.moves .n { color: var(--muted); }
+.moves:empty::before, .plan:empty::before { color: var(--muted); grid-column: 1 / -1; }
+.moves:empty::before { content: "No moves yet"; }
+.plan:empty::before { content: "The robot's next move shows here"; }
+.plan { padding-left: 28px; }
+.plan li { color: var(--ink-2); padding: 1px 0; }
+.plan li.done { color: var(--muted); }
+.plan li.now { color: var(--ink); font-weight: 600; }
+.plan li .num { color: var(--muted); font-weight: 400; }
+.fen { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
+.cam { display: block; width: 100%; max-width: 640px; margin-top: 8px; border-radius: 8px; background: #141413; min-height: 120px; }
+.pads { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+.pad-wrap b { display: block; font-size: 12px; color: var(--ink-2); font-weight: 600; margin-bottom: 4px; }
+.pad { display: grid; grid-template-columns: repeat(3, 30px); gap: 3px; }
+.pad button { padding: 4px 0; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">ChessBot Control <small id="fwInfo">not connected</small></div>
+  <button id="btnConnect" class="primary">Connect USB</button>
+  <button id="btnSim">Simulator</button>
+  <button id="btnDisconnect" hidden>Disconnect</button>
+  <span id="statePill" class="pill">OFFLINE</span>
+  <div class="spacer"></div>
+  <label class="row" style="gap:4px">Units
+    <select id="units"><option value="mm">mm</option><option value="steps">steps</option></select>
+  </label>
+  <button id="btnDrivers">Drivers: –</button>
+  <button id="btnHomeAll">Home all</button>
+  <button id="btnStop" title="Ramp every axis down (Space)">Stop</button>
+  <button id="btnUnlock" hidden>Unlock</button>
+  <button id="btnEstop" class="estop" title="Emergency stop (Esc)">E-STOP</button>
+</header>
+
+<div id="banner" class="banner"><span class="msg" id="bannerMsg"></span><button id="bannerBtn" class="small" hidden></button></div>
+
+<main class="layout">
+  <section class="col" id="axes"></section>
+
+  <section class="col">
+    <div class="card">
+      <div class="viz-head">
+        <h2>Workspace · top view</h2>
+        <div class="opts">
+          <label><input type="checkbox" id="optSnap"> Snap to squares</label>
+          <label><input type="checkbox" id="optLift"> Lift Z before XY</label>
+          <label><input type="checkbox" id="optPieces"> Pieces &amp; captures</label>
+          <label><input type="checkbox" id="optTrail"> Trail</label>
+          <label><input type="checkbox" id="optFlipX"> Flip X</label>
+          <label><input type="checkbox" id="optFlipY"> Flip Y</label>
+          <label><input type="checkbox" id="optZUp"> Z+ is up</label>
+        </div>
+      </div>
+      <div class="viz-body">
+        <canvas id="board"></canvas>
+        <canvas id="zgauge"></canvas>
+      </div>
+      <div class="viz-foot">
+        <span id="hoverInfo" class="num">Click the board to move there</span>
+        <span>Jog: <kbd>←</kbd><kbd>→</kbd> X · <kbd>↑</kbd><kbd>↓</kbd> Y · <kbd>PgUp</kbd><kbd>PgDn</kbd> Z · <kbd>O</kbd>/<kbd>C</kbd> grip · <kbd>Space</kbd> stop · <kbd>Esc</kbd> E-stop</span>
+      </div>
+    </div>
+
+    <div class="card" id="gameCard">
+      <div class="viz-head">
+        <h2>Game · you (White) vs Stockfish</h2>
+        <span id="gamePhase" class="pill">OFFLINE</span>
+        <div class="grow"></div>
+        <span class="hint" id="gameInfo"></span>
+      </div>
+      <p class="game-status" id="gameStatus">Start <code>python3 game_server.py</code> and open the dashboard from it (http://&lt;pi&gt;:8080) to play.</p>
+      <div class="arm-bar" id="armBar" hidden><div></div></div>
+      <div class="row">
+        <button id="gBaseline" class="primary">📸 Capture baseline</button>
+        <button id="gMoved" class="primary">✅ I moved</button>
+        <button id="gResume" class="primary" hidden>Resume robot</button>
+        <button id="gSkip" hidden>Done by hand</button>
+        <div class="grow"></div>
+        <button id="gNew">New game</button>
+      </div>
+      <div class="row"><div class="cands" id="gCands"></div></div>
+      <div class="row">
+        <label for="gUci">Your move</label>
+        <input id="gUci" class="sq" style="width:84px" placeholder="e2e4" maxlength="5" autocomplete="off" spellcheck="false">
+        <button id="gConfirm">Confirm</button>
+        <span class="hint">from + to square: e2e4, e1g1 (castle), e7e8q</span>
+      </div>
+      <div class="game-grid">
+        <div><h3>Moves</h3><div class="moves" id="gMoves"></div></div>
+        <div><h3>Robot plan</h3><ol class="plan" id="gPlan"></ol></div>
+      </div>
+      <div class="fen" id="gFen"></div>
+      <details id="camDetails">
+        <summary>Camera &amp; grid corners</summary>
+        <div class="row" style="margin-top:8px">
+          <select id="camView">
+            <option value="mask">Grid overlay</option><option value="raw">Raw</option>
+            <option value="warp">Warped board</option><option value="heatmap">Change heatmap</option>
+          </select>
+          <span class="hint" id="camInfo"></span>
+        </div>
+        <img id="camImg" class="cam" alt="Camera stream">
+        <div class="row" style="margin-top:8px">
+          <label for="padStep">Nudge corners by</label>
+          <select id="padStep"><option>1</option><option selected>2</option><option>5</option><option>20</option></select><span class="hint">px - line the grid overlay up with the mat</span>
+        </div>
+        <div class="pads" id="pads"></div>
+      </details>
+    </div>
+  </section>
+
+  <section class="col side">
+    <div class="card">
+      <h2>Gripper · servo</h2>
+      <div class="row">
+        <span class="num big" id="gripAngle">–°</span>
+        <span class="badge" id="gripBadge">OFF</span>
+        <div class="grow"></div>
+        <button id="gripOpen">Open</button>
+        <button id="gripClose">Close</button>
+      </div>
+      <div class="row"><input type="range" id="gripSlider" min="0" max="180" value="90"></div>
+      <div class="row"><button id="gripOff" class="small">Release servo</button><span class="hint">stops holding torque / jitter</span></div>
+      <details>
+        <summary>Gripper settings</summary>
+        <div class="kv" style="margin-top:8px">
+          <label for="gOpen">Open angle</label><input type="number" id="gOpen" min="0" max="180"><button class="small" data-gset="gOpen">= slider</button>
+          <label for="gClose">Close angle</label><input type="number" id="gClose" min="0" max="180"><button class="small" data-gset="gClose">= slider</button>
+          <label for="gSpeed">Speed °/s</label><input type="number" id="gSpeed" min="0" max="2000"><span class="hint">0 = instant</span>
+        </div>
+        <div class="row"><button id="gApply" class="primary small">Write to board</button><span class="hint">then Save to EEPROM in Settings</span></div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>Chess</h2>
+      <div class="row">
+        <label for="sqGo">Go to</label><input id="sqGo" class="sq" value="e4" maxlength="2">
+        <button id="btnSqGo">Go</button>
+        <div class="grow"></div>
+        <button id="btnPark">Park</button>
+      </div>
+      <details>
+        <summary>Board calibration (positions in steps)</summary>
+        <div class="kv" style="margin-top:8px">
+          <span>a1 centre</span><div class="pair"><input type="number" id="calA1x" title="x"><input type="number" id="calA1y" title="y"></div><button class="small" data-cal="a1">= here</button>
+          <span>h8 centre</span><div class="pair"><input type="number" id="calH8x" title="x"><input type="number" id="calH8y" title="y"></div><button class="small" data-cal="h8">= here</button>
+          <span>Park</span><div class="pair"><input type="number" id="calParkx" title="x"><input type="number" id="calParky" title="y"></div><button class="small" data-cal="park">= here</button>
+          <span>Capture slot 0</span><div class="pair"><input type="number" id="calG0x" title="x" placeholder="auto"><input type="number" id="calG0y" title="y" placeholder="auto"></div><button class="small" data-cal="grave0">= here</button>
+          <span>Z travel</span><input type="number" id="calZTravel" title="safe height to move at"><button class="small" data-cal="zTravel">= here</button>
+          <span>Z pick</span><input type="number" id="calZPick" title="height to grab a piece"><button class="small" data-cal="zPick">= here</button>
+          <span>Z place</span><input type="number" id="calZPlace" title="height to release a piece" placeholder="= pick"><button class="small" data-cal="zPlace">= here</button>
+        </div>
+        <div class="row"><label><input type="checkbox" id="calFilesY"> Files (a–h) run along Y</label></div>
+        <p class="hint">Jog the gripper over the centre of a1, press “= here”, then the same for h8. Square size and direction come from those two points.
+          Captured pieces go to the 4 columns past rank 8 unless you set capture slot 0. Empty Z place = same as Z pick.
+          <span id="calWhere"></span></p>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>Tests</h2>
+      <div class="test">
+        <strong>Lost-step check</strong>
+        <div class="hint">Homes, makes random moves, re-homes and reports how far the switch “moved” (drift ≠ 0 means missed steps).</div>
+        <div class="row">
+          <select id="tRepAxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select>
+          <label>cycles <input type="number" id="tRepCycles" value="5" min="1"></label>
+          <label>range <input type="number" id="tRepRange" value="200" min="1"></label><span class="unitLbl hint">mm</span>
+          <button data-test="repeat" class="primary small">Run</button>
+        </div>
+      </div>
+      <div class="test">
+        <strong>Max speed finder</strong>
+        <div class="hint">Raises the speed until the motor starts losing steps. Speeds in steps/s.</div>
+        <div class="row">
+          <select id="tSpdAxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select>
+          <label>from <input type="number" id="tSpdFrom" value="1000"></label>
+          <label>step <input type="number" id="tSpdStep" value="500"></label>
+          <label>to <input type="number" id="tSpdTo" value="8000"></label>
+        </div>
+        <div class="row">
+          <label>distance <input type="number" id="tSpdDist" value="150"></label><span class="unitLbl hint">mm</span>
+          <label>tolerance <input type="number" id="tSpdTol" value="8"></label><span class="hint">steps</span>
+          <button data-test="speed" class="primary small">Run</button>
+        </div>
+      </div>
+      <div class="test">
+        <strong>Ping-pong burn-in</strong>
+        <div class="row">
+          <select id="tPpAxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select>
+          <label>distance <input type="number" id="tPpDist" value="100"></label><span class="unitLbl hint">mm</span>
+          <label>cycles <input type="number" id="tPpCycles" value="10" min="1"></label>
+          <button data-test="pingpong" class="primary small">Run</button>
+        </div>
+      </div>
+      <div class="test">
+        <strong>Square tour</strong>
+        <div class="row">
+          <select id="tTourMode"><option value="corners">4 corners</option><option value="all">all 64 squares</option></select>
+          <label>dwell ms <input type="number" id="tTourDwell" value="400"></label>
+          <button data-test="tour" class="primary small">Run</button>
+        </div>
+      </div>
+      <div class="test">
+        <strong>Gripper &amp; coil checks</strong>
+        <div class="row">
+          <label>grip cycles <input type="number" id="tGripN" value="5" min="1"></label>
+          <button data-test="grip" class="small">Grip cycle</button>
+        </div>
+        <div class="row">
+          <select id="tCoilAxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select>
+          <button data-test="coil" class="small">Slow ticks (40 single steps)</button>
+          <span class="hint">motor should tick, not buzz</span>
+        </div>
+      </div>
+      <div class="row"><div class="grow"></div><button id="btnClearResults" class="small">Clear results</button></div>
+      <div class="results" id="results"></div>
+    </div>
+  </section>
+
+  <section class="card bottom">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="charts">Charts</button>
+      <button class="tab" data-tab="console">Console</button>
+      <button class="tab" data-tab="settings">Motor settings</button>
+    </div>
+    <div class="pane active" id="pane-charts">
+      <div class="charts">
+        <div class="chart">
+          <h3>Position <span class="unitLbl muted">mm</span><span class="legend"><span style="--c:var(--x)">X</span><span style="--c:var(--y)">Y</span><span style="--c:var(--z)">Z</span></span></h3>
+          <canvas id="chartPos"></canvas>
+        </div>
+        <div class="chart">
+          <h3>Speed <span class="unitLblS muted">mm/s</span><span class="legend"><span style="--c:var(--x)">X</span><span style="--c:var(--y)">Y</span><span style="--c:var(--z)">Z</span></span></h3>
+          <canvas id="chartVel"></canvas>
+        </div>
+      </div>
+      <p class="hint">Last 20 seconds. Hover a chart to read values.</p>
+    </div>
+    <div class="pane" id="pane-console">
+      <div class="row" style="margin-bottom:8px">
+        <label><input type="checkbox" id="optShowStatus"> Show status lines</label>
+        <div class="grow"></div>
+        <button class="small" data-quick="help">help</button>
+        <button class="small" data-quick="cfg">cfg</button>
+        <button class="small" data-quick="?">status</button>
+        <button class="small" id="btnClearConsole">Clear</button>
+      </div>
+      <div id="console"></div>
+      <div class="console-in">
+        <input id="consoleIn" placeholder="Type a command, e.g. move x 1000 y 2000   (↑ history)" autocomplete="off" spellcheck="false">
+        <button id="consoleSend" class="primary">Send</button>
+      </div>
+    </div>
+    <div class="pane" id="pane-settings">
+      <div class="table-wrap"><table class="cfg-table" id="cfgTable"></table></div>
+      <div class="row" style="margin-top:12px">
+        <button id="cfgWrite" class="primary">Write to board</button>
+        <button id="cfgSave">Save to EEPROM</button>
+        <button id="cfgRead">Read from board</button>
+        <button id="cfgDefaults">Firmware defaults</button>
+      </div>
+      <p class="hint">“Write” changes the live values; “Save to EEPROM” keeps them after a reset. Steps/mm is only used by this dashboard:
+        (200 × microsteps) ÷ mm per motor turn — GT2 belt + 20-tooth pulley at 1/16 = 80, T8 lead screw at 1/16 = 400.
+        Re-home after changing travel, homing direction or invert.</p>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+'use strict';
+
+const AX = ['X', 'Y', 'Z'];
+const AXL = ['x', 'y', 'z'];
+const COLORS = ['#3987e5', '#d95926', '#199e70'];
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+// =====================================================================
+// Dashboard settings (kept in this browser only)
+// =====================================================================
+const SETTINGS_KEY = 'chessbot.dashboard.v1';
+const DEFAULT_SETTINGS = {
+  spm: [80, 80, 400],
+  units: 'mm',
+  jogStep: 10,
+  jogSpeedPct: 50,
+  snap: true, liftZ: true, showPieces: true, showTrail: true,
+  flipX: false, flipY: false, zUp: false,
+  showStatus: false,
+  chess: { a1: [4000, 4000], h8: [26400, 26400], filesAlongY: false, zTravel: 0, zPick: 8000, zPlace: null, park: [1000, 1000], grave0: null },
+};
+
+function loadSettings() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch (e) { /* private window etc. */ }
+  const d = structuredClone(DEFAULT_SETTINGS);
+  return { ...d, ...s, chess: { ...d.chess, ...(s.chess || {}) } };
+}
+let settings = loadSettings();
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) { /* ignore */ }
+}
+
+// =====================================================================
+// Machine state (from @S / @C lines)
+// =====================================================================
+const M = {
+  state: 'OFFLINE', pos: [0, 0, 0], tgt: [0, 0, 0], vel: [0, 0, 0],
+  lim: [false, false, false], homed: [false, false, false],
+  grip: 90, gripOn: false, en: false, cfg: null, lastAt: 0,
+  drift: [null, null, null], alarmReason: '',
+};
+const samples = [];   // {t, p:[3], v:[3]}
+const trail = [];     // [x, y] in steps
+
+// ---------- units ----------
+const isMm = () => settings.units === 'mm';
+const unitName = () => (isMm() ? 'mm' : 'steps');
+const toUnit = (i, steps) => (isMm() ? steps / settings.spm[i] : steps);
+const toSteps = (i, v) => Math.round(isMm() ? v * settings.spm[i] : v);
+const fmtPos = (i, steps) => (isMm() ? (steps / settings.spm[i]).toFixed(2) : String(Math.round(steps)));
+const fmtSpeed = (i, sps) => (isMm() ? (sps / settings.spm[i]).toFixed(1) : String(Math.round(sps)));
+
+// =====================================================================
+// Links: real board over Web Serial, the built-in simulator, or
+// game_server.py (which owns the serial port and relays it)
+// =====================================================================
+let link = null;
+let serverMode = false;   // page served by game_server.py
+let game = null;          // last /api/state from the game server
+let boardPieces = {};     // {e2: 'P', ...} from the game's FEN
+const robotBusy = () => !!game?.gantry?.busy;
+
+class SerialLink {
+  constructor(port) { this.port = port; this.kind = 'serial'; this.closing = false; }
+  async open() {
+    await this.port.open({ baudRate: 115200 });
+    this.writer = this.port.writable.getWriter();
+    this.readLoop();
+  }
+  async readLoop() {
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (this.port.readable && !this.closing) {
+      this.reader = this.port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let k;
+          while ((k = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, k).replace(/\r$/, '');
+            buf = buf.slice(k + 1);
+            onLine(line);
+          }
+        }
+      } catch (e) {
+        if (!this.closing) log('err', 'Serial read error: ' + e.message);
+      } finally {
+        this.reader.releaseLock();
+      }
+    }
+    if (!this.closing) onDisconnected('Serial port closed');
+  }
+  send(text) {
+    this.writer.write(new TextEncoder().encode(text)).catch(e => log('err', 'Write failed: ' + e.message));
+  }
+  async close() {
+    this.closing = true;
+    try { await this.reader?.cancel(); } catch (e) { /* ignore */ }
+    try { this.writer.releaseLock(); } catch (e) { /* ignore */ }
+    try { await this.port.close(); } catch (e) { /* ignore */ }
+  }
+}
+
+class SimLink {
+  constructor() { this.kind = 'sim'; this.bot = new SimBot(line => onLine(line)); }
+  send(text) { this.bot.receive(text); }
+  async close() { this.bot.destroy(); }
+}
+
+// The board as seen through game_server.py: lines arrive as Server-Sent
+// Events, commands go out as POSTs. The server refuses motion commands (409)
+// while the game is driving the robot.
+class ServerLink {
+  constructor() {
+    this.kind = 'server';
+    this.lost = false;
+    this.es = new EventSource('/api/serial/events');
+    this.es.onmessage = e => { this.lost = false; onLine(e.data); };
+    this.es.onerror = () => { if (!this.lost) { this.lost = true; log('err', 'Lost the server - retrying…'); } };
+  }
+  send(text) {
+    fetch('/api/serial/send', { method: 'POST', body: text }).then(async r => {
+      if (r.status === 409) onLine('@ERR robot busy: ' + (await r.text()).replace(/^busy - /, ''));
+      else if (!r.ok) onLine('@ERR server: ' + r.status);
+    }).catch(e => log('err', 'Send failed: ' + e.message));
+  }
+  async close() { this.es.close(); }
+}
+
+async function connectSerial() {
+  if (serverMode) { attachLink(new ServerLink(), 'game server'); return; }
+  if (!('serial' in navigator)) {
+    toast('Web Serial needs desktop Chrome or Edge (open this file there)', 5000);
+    return;
+  }
+  try {
+    const port = await navigator.serial.requestPort();
+    const l = new SerialLink(port);
+    await l.open();
+    attachLink(l, 'USB serial');
+  } catch (e) {
+    if (e.name !== 'NotFoundError') toast('Connect failed: ' + e.message, 5000);
+  }
+}
+
+function attachLink(l, label) {
+  link = l;
+  M.cfg = null;
+  M.state = 'CONNECTING';
+  $('#fwInfo').textContent = label + ' · waiting for board…';
+  log('sys', l.kind === 'server' ? `Connected (${label}).` : `Connected (${label}). The Uno resets when the port opens - waiting for @BOOT…`);
+  setConnectedUi(true);
+  // Some boards don't reset on connect: ask for config ourselves.
+  setTimeout(() => { if (link === l && !M.cfg) { sendLine('cfg'); sendLine('?'); } }, 2500);
+  updateDom();
+}
+
+async function disconnect() {
+  if (!link) return;
+  stopAllJogs();
+  abortTask();
+  const l = link;
+  link = null;
+  await l.close();
+  onDisconnected('Disconnected');
+}
+
+function onDisconnected(why) {
+  link = null;
+  M.state = 'OFFLINE';
+  $('#fwInfo').textContent = 'not connected';
+  log('sys', why);
+  setConnectedUi(false);
+  abortTask();
+  updateDom();
+}
+
+function setConnectedUi(on) {
+  $('#btnConnect').hidden = on;
+  $('#btnSim').hidden = on || serverMode;
+  $('#btnDisconnect').hidden = !on;
+}
+
+if ('serial' in navigator) {
+  navigator.serial.addEventListener('disconnect', () => { if (link && link.kind === 'serial') onDisconnected('USB device unplugged'); });
+}
+
+function sendLine(text, quiet = false) {
+  if (!link) { toast('Not connected'); return false; }
+  link.send(text + '\n');
+  if (!quiet) log('tx', '> ' + text);
+  return true;
+}
+function sendRaw(ch) { if (link) link.send(ch); }
+
+// =====================================================================
+// Incoming lines
+// =====================================================================
+const waiters = new Set();
+
+function onLine(line) {
+  if (!line) return;
+  if (line.startsWith('@S ')) {
+    parseStatus(line);
+    if (settings.showStatus) log('st', line);
+  } else {
+    if (line.startsWith('@C ')) parseCfg(line);
+    else if (line.startsWith('@BOOT')) {
+      $('#fwInfo').textContent = ({ sim: 'simulator · ', server: 'server · ' }[link?.kind] || '') + line.slice(6);
+      M.drift = [null, null, null];
+    } else if (line.startsWith('@HOME ')) parseHome(line);
+    else if (line.startsWith('@ALARM')) {
+      M.alarmReason = line.slice(7);
+      stopAllJogs();
+    } else if (line.startsWith('@ERR')) toast(line.slice(5), 3500);
+    if (!(line === '@OK jog' && jogActive())) log(classify(line), line);
+  }
+  for (const w of [...waiters]) w(line);
+}
+
+function classify(line) {
+  if (line.startsWith('@ERR')) return 'err';
+  if (line.startsWith('@ALARM')) return 'alarm';
+  if (line.startsWith('@OK')) return 'ok';
+  if (line.startsWith('@HOME')) return line.includes(' fail') ? 'err' : 'home';
+  return 'rx';
+}
+
+function parseStatus(line) {
+  const p = line.split(' ');
+  if (p.length < 16) return;
+  const n = k => Number(p[k]);
+  M.state = p[1];
+  M.pos = [n(2), n(3), n(4)];
+  M.tgt = [n(5), n(6), n(7)];
+  M.vel = [n(8), n(9), n(10)];
+  M.lim = [0, 1, 2].map(i => !!((n(11) >> i) & 1));
+  M.homed = [0, 1, 2].map(i => !!((n(12) >> i) & 1));
+  M.grip = n(13);
+  M.gripOn = p[14] === '1';
+  M.en = p[15] === '1';
+  M.lastAt = performance.now();
+  if (M.state !== 'ALARM') M.alarmReason = '';
+
+  const t = performance.now();
+  samples.push({ t, p: [...M.pos], v: [...M.vel] });
+  while (samples.length && t - samples[0].t > 30000) samples.shift();
+  const last = trail[trail.length - 1];
+  if (!last || last[0] !== M.pos[0] || last[1] !== M.pos[1]) {
+    trail.push([M.pos[0], M.pos[1]]);
+    if (trail.length > 600) trail.shift();
+  }
+  updateDom();
+}
+
+function parseCfg(line) {
+  const p = line.split(' ');
+  if (!M.cfg) M.cfg = { ax: [{}, {}, {}], g: {} };
+  if (p[1] === 'G') {
+    M.cfg.g = { open: +p[2], close: +p[3], speed: +p[4] };
+  } else {
+    const i = AX.indexOf(p[1]);
+    if (i < 0) return;
+    M.cfg.ax[i] = { speed: +p[2], accel: +p[3], hspeed: +p[4], travel: +p[5], backoff: +p[6], hdir: +p[7], inv: +p[8], nc: +p[9], home: +p[10] };
+  }
+  fillCfgForm();
+}
+
+function parseHome(line) {
+  const p = line.split(' ');
+  const i = AX.indexOf(p[1]);
+  if (i < 0) return;
+  if (p[2] === 'ok') M.drift[i] = p[3] === '-' ? null : +p[3];
+  else toast(`Homing ${p[1]} failed: ${p.slice(3).join(' ')}`, 5000);
+}
+
+// =====================================================================
+// Command helpers for sequences
+// =====================================================================
+let task = null;
+const abortWaiters = new Set();
+
+function waitFor(pred, timeout = 60000) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => { clearTimeout(timer); waiters.delete(w); abortWaiters.delete(onAbort); };
+    const w = line => {
+      let r;
+      try { r = pred(line); } catch (e) { cleanup(); reject(e); return; }
+      if (r) { cleanup(); resolve(r); }
+    };
+    const onAbort = () => { cleanup(); reject(new Error('aborted')); };
+    const timer = setTimeout(() => { cleanup(); reject(new Error('timed out')); }, timeout);
+    waiters.add(w);
+    abortWaiters.add(onAbort);
+  });
+}
+
+function checkAbort() { if (task?.aborted) throw new Error('aborted'); }
+
+// Sends a command and waits for its @OK (rejects on @ERR / @ALARM).
+async function cmd(text) {
+  checkAbort();
+  if (!link) throw new Error('not connected');
+  const p = waitFor(l => {
+    if (l.startsWith('@OK')) return true;
+    if (l.startsWith('@ERR')) throw new Error(l.slice(5));
+    if (l.startsWith('@ALARM')) throw new Error('alarm: ' + l.slice(7));
+    return false;
+  }, 5000);
+  sendLine(text);
+  return p;
+}
+
+// Waits until the board reports IDLE (motion and gripper finished).
+function waitIdle(timeout = 300000) {
+  return waitFor(l => {
+    if (l.startsWith('@ALARM')) throw new Error('alarm: ' + l.slice(7));
+    if (l.startsWith('@HOME') && l.includes(' fail ')) throw new Error(l.slice(1));
+    if (!l.startsWith('@S ')) return false;
+    const st = l.split(' ')[1];
+    if (st === 'ALARM') throw new Error('machine is in ALARM');
+    return st === 'IDLE';
+  }, timeout);
+}
+
+async function sleep(ms) {
+  await new Promise(r => setTimeout(r, ms));
+  checkAbort();
+}
+
+async function moveAbs(v) {
+  const parts = [];
+  for (let i = 0; i < 3; i++) if (v[AXL[i]] != null) parts.push(`${AXL[i]} ${Math.round(v[AXL[i]])}`);
+  if (!parts.length) return;
+  await cmd('move ' + parts.join(' '));
+  await waitIdle();
+}
+
+async function safeMoveXY(x, y) {
+  if (settings.liftZ && M.pos[2] !== settings.chess.zTravel) await moveAbs({ z: settings.chess.zTravel });
+  await moveAbs({ x, y });
+}
+
+async function gripCmd(what) {
+  await cmd('grip ' + what);
+  await waitIdle();
+}
+
+// Homes one axis and returns its drift in steps (null on the first homing).
+async function homeAxis(i) {
+  const res = waitFor(l => {
+    if (l.startsWith(`@HOME ${AX[i]} ok`)) return l.split(' ')[3];
+    if (l.startsWith(`@HOME ${AX[i]} fail`)) throw new Error(l.slice(1));
+    return false;
+  }, 600000);
+  res.catch(() => {});
+  await cmd('home ' + AXL[i]);
+  const d = await res;
+  await waitIdle();
+  return d === '-' ? null : Number(d);
+}
+
+async function runTask(name, fn) {
+  if (task) { toast(`“${task.name}” is still running`); return; }
+  if (!link) { toast('Not connected'); return; }
+  if (robotBusy()) { toast('The game is moving the robot - wait, or press Stop'); return; }
+  stopAllJogs();
+  task = { name, aborted: false };
+  updateDom();
+  log('sys', `▶ ${name}`);
+  try {
+    await fn();
+    log('sys', `✔ ${name} finished`);
+  } catch (e) {
+    if (e.message === 'aborted') log('sys', `■ ${name} aborted`);
+    else { log('err', `✖ ${name}: ${e.message}`); toast(`${name}: ${e.message}`, 5000); }
+  } finally {
+    task = null;
+    updateDom();
+  }
+}
+
+function abortTask() {
+  if (!task) return;
+  task.aborted = true;
+  for (const f of [...abortWaiters]) f();
+}
+
+function requireIdle() {
+  if (task) { toast(`“${task.name}” is running - abort it first`); return false; }
+  if (robotBusy()) { toast('The game is moving the robot - wait, or press Stop'); return false; }
+  return true;
+}
+
+// =====================================================================
+// Chess geometry
+// =====================================================================
+function squareVectors() {
+  const { a1, h8, filesAlongY } = settings.chess;
+  const dx = (h8[0] - a1[0]) / 7, dy = (h8[1] - a1[1]) / 7;
+  return filesAlongY ? { file: [0, dy], rank: [dx, 0] } : { file: [dx, 0], rank: [0, dy] };
+}
+function squareCenter(f, r) {
+  const { a1 } = settings.chess;
+  const v = squareVectors();
+  return [a1[0] + f * v.file[0] + r * v.rank[0], a1[1] + f * v.file[1] + r * v.rank[1]];
+}
+function parseSquare(s) {
+  s = String(s).trim().toLowerCase();
+  if (!/^[a-h][1-8]$/.test(s)) return null;
+  return [s.charCodeAt(0) - 97, Number(s[1]) - 1];
+}
+function squareName(f, r) { return String.fromCharCode(97 + f) + (r + 1); }
+function squareAt(x, y) {  // steps -> [f, r] or null
+  const { a1 } = settings.chess;
+  const v = squareVectors();
+  const fl = v.file[0] || v.file[1], rk = v.rank[0] || v.rank[1];
+  if (!fl || !rk) return null;
+  const fu = v.file[0] ? (x - a1[0]) / fl : (y - a1[1]) / fl;
+  const ru = v.rank[0] ? (x - a1[0]) / rk : (y - a1[1]) / rk;
+  const f = Math.round(fu), r = Math.round(ru);
+  if (f < 0 || f > 7 || r < 0 || r > 7) return null;
+  return [f, r];
+}
+
+// Capture slot k (k = pieces already off the board), same layout as
+// arm_kinematics.capture_slot_to_steps: 4 columns past rank 8 unless slot 0 is set.
+function captureSlot(k) {
+  const c = settings.chess, v = squareVectors();
+  const [f, r] = [k % 8, Math.floor(k / 8)];
+  if (c.grave0) return [c.grave0[0] + f * v.file[0] + r * v.rank[0], c.grave0[1] + f * v.file[1] + r * v.rank[1]];
+  return squareCenter(f, 8 + r);
+}
+
+const GLYPH = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+// Pieces for the board view, from the game server's FEN: {e2: 'P', ...}
+function fenPieces(fen) {
+  const out = {};
+  if (!fen) return out;
+  fen.split(' ')[0].split('/').forEach((row, i) => {
+    let f = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) f += +ch;
+      else out[squareName(f++, 7 - i)] = ch;
+    }
+  });
+  return out;
+}
+
+// =====================================================================
+// UI construction
+// =====================================================================
+function buildAxisCards() {
+  const host = $('#axes');
+  host.innerHTML = '';
+  for (let i = 0; i < 3; i++) {
+    const c = document.createElement('div');
+    c.className = 'card axis';
+    c.style.setProperty('--c', `var(--${AXL[i]})`);
+    c.innerHTML = `
+      <div class="axis-head">
+        <span class="axis-name">${AX[i]}</span>
+        <span class="badge" data-f="homed">NOT HOMED</span>
+        <span class="badge" data-f="drift" hidden></span>
+        <span class="led" data-f="lim">LIMIT</span>
+      </div>
+      <div class="axis-pos"><span class="num big" data-f="pos">–</span><span class="unit unitLbl">mm</span></div>
+      <div class="axis-meta num">
+        <span>steps <b data-f="steps">–</b></span>
+        <span>target <b data-f="tgt">–</b></span>
+        <span>speed <b data-f="vel">–</b></span>
+      </div>
+      <div class="travel" title="position within travel (after homing)"><div class="travel-fill" data-f="bar"></div><div class="travel-tgt" data-f="bart"></div></div>
+      <div class="jog">
+        <button class="hold" data-jog="-1" title="hold to jog">◀ ${AX[i]}−</button>
+        <button data-step="-1" title="one jog step">−step</button>
+        <button data-step="1" title="one jog step">+step</button>
+        <button class="hold" data-jog="1" title="hold to jog">${AX[i]}+ ▶</button>
+      </div>
+      <div class="goto">
+        <input type="number" step="any" data-f="goto" placeholder="go to (mm)" aria-label="${AX[i]} go to">
+        <button data-act="go">Go</button>
+        <button data-act="home">Home</button>
+        <button data-act="zero" title="set current position as 0">Zero</button>
+      </div>`;
+    host.appendChild(c);
+
+    for (const b of c.querySelectorAll('[data-jog]')) {
+      const dir = Number(b.dataset.jog);
+      b.addEventListener('pointerdown', e => { b.setPointerCapture(e.pointerId); jogStart(i, dir); });
+      b.addEventListener('pointerup', () => jogStop(i));
+      b.addEventListener('pointercancel', () => jogStop(i));
+      b.addEventListener('lostpointercapture', () => jogStop(i));
+    }
+    for (const b of c.querySelectorAll('[data-step]')) {
+      b.addEventListener('click', () => {
+        if (!requireIdle()) return;
+        sendLine(`rel ${AXL[i]} ${Number(b.dataset.step) * toSteps(i, settings.jogStep)}`);
+      });
+    }
+    const gotoIn = c.querySelector('[data-f=goto]');
+    const go = () => {
+      if (!requireIdle() || gotoIn.value === '') return;
+      sendLine(`move ${AXL[i]} ${toSteps(i, Number(gotoIn.value))}`);
+    };
+    gotoIn.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    c.querySelector('[data-act=go]').addEventListener('click', go);
+    c.querySelector('[data-act=home]').addEventListener('click', () => { if (requireIdle()) sendLine('home ' + AXL[i]); });
+    c.querySelector('[data-act=zero]').addEventListener('click', () => { if (requireIdle()) sendLine('zero ' + AXL[i]); });
+  }
+
+  const jc = document.createElement('div');
+  jc.className = 'card';
+  jc.innerHTML = `
+    <h2>Jog settings</h2>
+    <div class="row">
+      <label for="jogStep">Step</label>
+      <select id="jogStep"></select>
+      <div class="grow"></div>
+      <label for="jogSpeed">Hold speed</label>
+      <input type="range" id="jogSpeed" min="5" max="100" step="5" style="width:110px">
+      <span class="num" id="jogSpeedLbl" style="width:38px;text-align:right"></span>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Hold buttons (or arrow keys) to jog continuously. If the dashboard loses contact, the board stops the jog by itself within 0.4 s.</p>`;
+  host.appendChild(jc);
+  $('#jogSpeed').value = settings.jogSpeedPct;
+  $('#jogSpeed').addEventListener('input', e => { settings.jogSpeedPct = +e.target.value; saveSettings(); updateJogUi(); });
+  $('#jogStep').addEventListener('change', e => { settings.jogStep = +e.target.value; saveSettings(); });
+  updateJogUi();
+}
+
+function updateJogUi() {
+  const opts = isMm() ? [0.1, 0.5, 1, 5, 10, 25, 50, 100] : [1, 10, 50, 100, 500, 1000, 4000, 10000];
+  const sel = $('#jogStep');
+  if (!opts.includes(settings.jogStep)) settings.jogStep = isMm() ? 10 : 1000;
+  sel.innerHTML = opts.map(o => `<option value="${o}" ${o === settings.jogStep ? 'selected' : ''}>${o} ${unitName()}</option>`).join('');
+  $('#jogSpeedLbl').textContent = settings.jogSpeedPct + '%';
+}
+
+// ---------- settings table ----------
+const CFG_FIELDS = [
+  { k: 'spm', label: 'Steps / mm (dashboard only)', step: 'any' },
+  { k: 'speed', label: 'Max speed (steps/s)', rate: true },
+  { k: 'accel', label: 'Acceleration (steps/s²)', rate: true },
+  { k: 'hspeed', label: 'Homing speed (steps/s)', rate: true },
+  { k: 'travel', label: 'Max travel (steps, 0 = off)', dist: true, here: true },
+  { k: 'backoff', label: 'Homing back-off (steps)', dist: true },
+  { k: 'hdir', label: 'Limit switch is at', select: [[-1, 'low end (−)'], [1, 'high end (+)']] },
+  { k: 'inv', label: 'Invert motor direction', check: true },
+  { k: 'nc', label: 'Normally-closed switch', check: true },
+  { k: 'home', label: 'Include in “Home all”', check: true },
+];
+
+function buildCfgTable() {
+  const t = $('#cfgTable');
+  let h = `<tr><th>Setting</th>${AX.map(a => `<th>${a}</th>`).join('')}</tr>`;
+  for (const f of CFG_FIELDS) {
+    h += `<tr><td>${f.label}</td>`;
+    for (let i = 0; i < 3; i++) {
+      const id = `cfg-${f.k}-${i}`;
+      let input;
+      if (f.check) input = `<input type="checkbox" id="${id}">`;
+      else if (f.select) input = `<select id="${id}">${f.select.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`;
+      else input = `<input type="number" id="${id}" step="${f.step || 1}" min="0">`;
+      const hint = (f.rate || f.dist) ? `<span class="hint" id="${id}-hint"></span>` : '';
+      const here = f.here ? `<button class="small" data-here="${i}" title="Use the current position as max travel (home first, then jog to the far end)">= current pos</button>` : '';
+      h += `<td>${input}${hint}${here}</td>`;
+    }
+    h += '</tr>';
+  }
+  t.innerHTML = h;
+  t.addEventListener('input', updateCfgHints);
+  for (const b of t.querySelectorAll('[data-here]')) {
+    b.addEventListener('click', () => {
+      const i = +b.dataset.here;
+      if (!M.cfg) return toast('Read the config from the board first');
+      const c = M.cfg.ax[i];
+      // pos 0 is the home end when the switch is low; with the switch high, home is at +travel.
+      const travel = c.hdir < 0 ? M.pos[i] : c.travel - M.pos[i];
+      if (travel <= 0) return toast('Home the axis, then jog to the far end first');
+      $(`#cfg-travel-${i}`).value = travel;
+      updateCfgHints();
+    });
+  }
+}
+
+function fillCfgForm() {
+  for (let i = 0; i < 3; i++) {
+    const c = M.cfg?.ax[i] || {};
+    for (const f of CFG_FIELDS) {
+      const el = $(`#cfg-${f.k}-${i}`);
+      if (!el || el === document.activeElement) continue;
+      const v = f.k === 'spm' ? settings.spm[i] : c[f.k];
+      if (v == null) continue;
+      if (f.check) el.checked = !!v;
+      else el.value = v;
+    }
+  }
+  if (M.cfg?.g) {
+    for (const [id, k] of [['gOpen', 'open'], ['gClose', 'close'], ['gSpeed', 'speed']]) {
+      if (document.activeElement !== $('#' + id)) $('#' + id).value = M.cfg.g[k];
+    }
+  }
+  updateCfgHints();
+}
+
+function updateCfgHints() {
+  for (let i = 0; i < 3; i++) {
+    const spm = Number($(`#cfg-spm-${i}`).value) || settings.spm[i];
+    for (const f of CFG_FIELDS) {
+      const hint = $(`#cfg-${f.k}-${i}-hint`);
+      if (!hint) continue;
+      const v = Number($(`#cfg-${f.k}-${i}`).value);
+      if (f.rate) hint.textContent = `= ${(v / spm).toFixed(1)} mm/s${f.k === 'accel' ? '²' : ''}`;
+      else hint.textContent = `= ${(v / spm).toFixed(1)} mm`;
+    }
+  }
+}
+
+function writeConfig() {
+  const cmds = [];
+  for (let i = 0; i < 3; i++) {
+    const spm = Number($(`#cfg-spm-${i}`).value);
+    if (spm > 0) settings.spm[i] = spm;
+    if (!M.cfg) continue;
+    for (const f of CFG_FIELDS) {
+      if (f.k === 'spm') continue;
+      const el = $(`#cfg-${f.k}-${i}`);
+      const v = f.check ? (el.checked ? 1 : 0) : Number(el.value);
+      if (Number.isFinite(v) && v !== M.cfg.ax[i][f.k]) cmds.push(`set ${AXL[i]} ${f.k} ${v}`);
+    }
+  }
+  saveSettings();
+  updateDom();
+  if (!M.cfg) { toast('Steps/mm saved. Connect to change board settings.'); return; }
+  if (!cmds.length) { toast('Nothing changed on the board'); return; }
+  // One at a time: the Uno's 64-byte receive buffer overflows if we blast them.
+  runTask('Write settings', async () => {
+    for (const c of cmds) await cmd(c);
+    toast(`${cmds.length} setting(s) written - press “Save to EEPROM” to keep them`, 4000);
+  });
+}
+
+// =====================================================================
+// Jogging
+// =====================================================================
+const jogTimers = {};
+function jogActive() { return Object.keys(jogTimers).length > 0; }
+function jogStart(i, dir) {
+  if (!link || jogTimers[i] || !requireIdle()) return;
+  const max = M.cfg?.ax[i]?.speed || 1000;
+  const sp = Math.max(20, Math.round(max * settings.jogSpeedPct / 100));
+  const send = () => sendLine(`jog ${AXL[i]} ${dir} ${sp}`, true);
+  send();
+  jogTimers[i] = setInterval(send, 150);
+}
+function jogStop(i) {
+  if (!jogTimers[i]) return;
+  clearInterval(jogTimers[i]);
+  delete jogTimers[i];
+  sendLine(`jog ${AXL[i]} 0`, true);
+}
+function stopAllJogs() { for (const i of Object.keys(jogTimers)) jogStop(+i); }
+
+// =====================================================================
+// DOM refresh
+// =====================================================================
+function updateDom() {
+  const connected = !!link;
+  const st = connected ? M.state : 'OFFLINE';
+  const pill = $('#statePill');
+  pill.textContent = st;
+  pill.className = 'pill ' + st;
+  $('#btnUnlock').hidden = st !== 'ALARM';
+  $('#btnDrivers').textContent = 'Drivers: ' + (connected ? (M.en ? 'ON' : 'OFF') : '–');
+
+  for (let i = 0; i < 3; i++) {
+    const card = $('#axes').children[i];
+    const f = k => card.querySelector(`[data-f=${k}]`);
+    f('pos').textContent = connected ? fmtPos(i, M.pos[i]) : '–';
+    f('steps').textContent = connected ? M.pos[i] : '–';
+    f('tgt').textContent = connected ? `${fmtPos(i, M.tgt[i])}` : '–';
+    f('vel').textContent = connected ? `${fmtSpeed(i, M.vel[i])} ${isMm() ? 'mm/s' : 'st/s'}` : '–';
+    f('lim').classList.toggle('on', connected && M.lim[i]);
+    const hb = f('homed');
+    hb.textContent = M.homed[i] ? 'HOMED' : 'NOT HOMED';
+    hb.className = 'badge ' + (M.homed[i] ? 'good' : 'warn');
+    const db = f('drift');
+    db.hidden = M.drift[i] == null;
+    if (M.drift[i] != null) {
+      db.textContent = `drift ${M.drift[i] > 0 ? '+' : ''}${M.drift[i]}`;
+      db.className = 'badge ' + (Math.abs(M.drift[i]) <= 8 ? 'good' : 'bad');
+      db.title = 'Steps between where the switch triggered now and last homing';
+    }
+    const travel = M.cfg?.ax[i]?.travel || 0;
+    const bar = f('bar'), bart = f('bart');
+    if (travel > 0 && M.homed[i]) {
+      bar.style.width = Math.max(0, Math.min(100, M.pos[i] / travel * 100)) + '%';
+      bart.style.left = Math.max(0, Math.min(100, M.tgt[i] / travel * 100)) + '%';
+      bart.hidden = false;
+    } else {
+      bar.style.width = '0';
+      bart.hidden = true;
+    }
+    f('goto').placeholder = `go to (${unitName()})`;
+  }
+
+  $('#gripAngle').textContent = connected ? `${M.grip}°` : '–°';
+  const gb = $('#gripBadge');
+  gb.textContent = !connected ? 'OFF' : !M.gripOn ? 'RELEASED' : (M.cfg?.g && Math.abs(M.grip - M.cfg.g.close) < 3 ? 'CLOSED' : M.cfg?.g && Math.abs(M.grip - M.cfg.g.open) < 3 ? 'OPEN' : 'HOLDING');
+  gb.className = 'badge ' + (M.gripOn ? 'good' : '');
+  if (document.activeElement !== $('#gripSlider') && !gripDragging) $('#gripSlider').value = M.grip;
+
+  for (const el of $$('.unitLbl')) el.textContent = unitName();
+  for (const el of $$('.unitLblS')) el.textContent = isMm() ? 'mm/s' : 'steps/s';
+
+  // banner: alarm > task > warnings
+  const banner = $('#banner'), msg = $('#bannerMsg'), btn = $('#bannerBtn');
+  let kind = '', text = '', action = null;
+  if (connected && st === 'ALARM') {
+    kind = 'alarm';
+    text = M.alarmReason.startsWith('limit')
+      ? `ALARM - ${M.alarmReason.slice(6)} limit switch hit. Motion is locked. Unlock, then jog away from the switch (or Home).`
+      : 'ALARM - emergency stop. Motion is locked until you Unlock or Home.';
+    action = ['Unlock', () => sendLine('unlock')];
+  } else if (task) {
+    kind = 'task'; text = `Running: ${task.name}…`; action = ['Abort', () => { abortTask(); sendLine('stop'); }];
+  } else if (robotBusy()) {
+    const wp = game.waypoints || [], k = game.arm_step;
+    kind = 'task';
+    text = `Robot playing ${game.engine_move || ''}` + (k != null && wp[k] ? ` - step ${k + 1}/${wp.length}: ${wp[k].desc}` : '…');
+    action = ['Stop', () => sendLine('stop')];
+  } else if (connected && M.lastAt && performance.now() - M.lastAt > 2500) {
+    kind = 'warn'; text = 'No status from the board for a few seconds - check the USB cable / reset.';
+  } else if (connected && M.cfg && !M.en) {
+    kind = 'warn'; text = 'Drivers are disabled - motors are free to turn by hand and the position is not tracked.';
+    action = ['Enable', () => sendLine('en 1')];
+  } else if (connected && M.cfg && !M.homed.every(Boolean)) {
+    kind = 'warn'; text = 'Not all axes are homed - positions are relative to power-on and soft limits are off.';
+    action = ['Home all', () => sendLine('home')];
+  }
+  banner.className = 'banner' + (kind ? ' show ' + kind : '');
+  msg.textContent = text;
+  btn.hidden = !action;
+  if (action) { btn.textContent = action[0]; btn.onclick = action[1]; }
+  dirty = true;
+}
+
+// =====================================================================
+// Drawing
+// =====================================================================
+let dirty = true;
+let hover = null;  // {x, y} steps under the mouse on the board
+let gripDragging = false;
+
+function fitCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: cv.clientWidth, h: cv.clientHeight };
+}
+
+// World (mm) <-> screen mapping for the top view.
+let view = null;
+function computeView(w, h) {
+  const sx = settings.spm[0], sy = settings.spm[1];
+  const pts = [[0, 0], [M.pos[0], M.pos[1]], [M.tgt[0], M.tgt[1]]];
+  const tx = M.cfg?.ax[0].travel || 0, ty = M.cfg?.ax[1].travel || 0;
+  if (tx || ty) pts.push([tx, ty]);
+  const v = squareVectors();
+  const half = [(v.file[0] + v.rank[0]) / 2, (v.file[1] + v.rank[1]) / 2];
+  const a1 = squareCenter(0, 0), h8 = squareCenter(7, 7);
+  pts.push([a1[0] - half[0], a1[1] - half[1]], [h8[0] + half[0], h8[1] + half[1]]);
+  pts.push(settings.chess.park);
+  if (settings.showPieces) {
+    for (const k of [0, 7, 24, 31]) {
+      const c = captureSlot(k);
+      pts.push([c[0] - half[0], c[1] - half[1]], [c[0] + half[0], c[1] + half[1]]);
+    }
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    minX = Math.min(minX, x / sx); maxX = Math.max(maxX, x / sx);
+    minY = Math.min(minY, y / sy); maxY = Math.max(maxY, y / sy);
+  }
+  const rx = Math.max(maxX - minX, 10), ry = Math.max(maxY - minY, 10);
+  const pad = 28;
+  const scale = Math.min((w - pad * 2) / rx, (h - pad * 2) / ry);
+  const ox = (w - rx * scale) / 2, oy = (h - ry * scale) / 2;
+  view = {
+    scale,
+    toScreen(xs, ys) {
+      let px = (xs / sx - minX) * scale, py = (ys / sy - minY) * scale;
+      if (settings.flipX) px = rx * scale - px;
+      if (!settings.flipY) py = ry * scale - py;  // Y up by default
+      return [ox + px, oy + py];
+    },
+    toSteps(px, py) {
+      let ux = px - ox, uy = py - oy;
+      if (settings.flipX) ux = rx * scale - ux;
+      if (!settings.flipY) uy = ry * scale - uy;
+      return [(ux / scale + minX) * sx, (uy / scale + minY) * sy];
+    },
+  };
+}
+
+function drawBoard() {
+  const cv = $('#board');
+  const { ctx, w, h } = fitCanvas(cv);
+  computeView(w, h);
+  ctx.clearRect(0, 0, w, h);
+  const S = view.toScreen;
+
+  // travel envelope
+  const tx = M.cfg?.ax[0].travel || 0, ty = M.cfg?.ax[1].travel || 0;
+  if (tx > 0 && ty > 0) {
+    const [x0, y0] = S(0, 0), [x1, y1] = S(tx, ty);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#383835';
+    ctx.strokeRect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#5d5c57';
+    ctx.font = '11px system-ui';
+    ctx.fillText('travel limit', Math.min(x0, x1) + 4, Math.min(y0, y1) - 6);
+  }
+
+  // squares
+  const v = squareVectors();
+  const half = [(v.file[0] + v.rank[0]) / 2, (v.file[1] + v.rank[1]) / 2];
+  const hoverSq = hover ? squareAt(hover.x, hover.y) : null;
+  const cellRect = (c, inset = 0) => {
+    const [x0, y0] = S(c[0] - half[0], c[1] - half[1]);
+    const [x1, y1] = S(c[0] + half[0], c[1] + half[1]);
+    return [Math.min(x0, x1) + inset, Math.min(y0, y1) + inset, Math.abs(x1 - x0) - inset * 2, Math.abs(y1 - y0) - inset * 2];
+  };
+  const lm = game?.last_move ? [parseSquare(game.last_move.slice(0, 2)), parseSquare(game.last_move.slice(2, 4))] : [];
+  for (let f = 0; f < 8; f++) {
+    for (let r = 0; r < 8; r++) {
+      const light = (f + r) % 2 === 1;
+      ctx.fillStyle = light ? '#4a4842' : '#2b2a27';
+      if (lm.some(q => q && q[0] === f && q[1] === r)) ctx.fillStyle = light ? '#7a6a3a' : '#5c4f25';
+      if (hoverSq && hoverSq[0] === f && hoverSq[1] === r) ctx.fillStyle = light ? '#5a6f8c' : '#3d5170';
+      ctx.fillRect(...cellRect(squareCenter(f, r)));
+    }
+  }
+  // capture slots: the robot drops taken pieces here, slot by slot
+  const onBoard = game?.fen ? Object.keys(boardPieces).length : 32;
+  if (settings.showPieces) {
+    ctx.lineWidth = 1;
+    for (let k = 0; k < 32; k++) {
+      const rc = cellRect(captureSlot(k), 2);
+      if (k < 32 - onBoard) { ctx.fillStyle = '#3a3935'; ctx.fillRect(...rc); }
+      ctx.strokeStyle = k === 32 - onBoard ? '#fab219' : '#383835';
+      ctx.strokeRect(...rc);
+    }
+  }
+  // labels
+  const sqPx = Math.abs(view.scale * (Math.hypot(v.file[0] / settings.spm[0], v.file[1] / settings.spm[1])));
+  ctx.fillStyle = '#898781';
+  ctx.font = `${Math.max(10, Math.min(13, sqPx * 0.28))}px system-ui`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let k = 0; k < 8; k++) {
+    const fa = squareCenter(k, 0), ra = squareCenter(0, k);
+    const [fx, fy] = S(fa[0] - v.rank[0] * 0.75, fa[1] - v.rank[1] * 0.75);
+    const [rx, ry] = S(ra[0] - v.file[0] * 0.75, ra[1] - v.file[1] * 0.75);
+    ctx.fillText(String.fromCharCode(97 + k), fx, fy);
+    ctx.fillText(String(k + 1), rx, ry);
+  }
+  // pieces
+  if (settings.showPieces && sqPx > 14) {
+    ctx.font = `${sqPx * 0.72}px "Segoe UI Symbol", "Apple Symbols", system-ui`;
+    for (const [sq, pc] of Object.entries(boardPieces)) {
+      const [f, r] = parseSquare(sq);
+      const c = squareCenter(f, r);
+      const [px, py] = S(c[0], c[1]);
+      ctx.fillStyle = pc === pc.toUpperCase() ? '#f0efec' : '#111110';
+      ctx.strokeStyle = pc === pc.toUpperCase() ? '#111110' : '#c3c2b7';
+      ctx.lineWidth = 1;
+      ctx.strokeText(GLYPH[pc], px, py + sqPx * 0.04);
+      ctx.fillText(GLYPH[pc], px, py + sqPx * 0.04);
+    }
+  }
+  ctx.textAlign = 'start';
+  ctx.textBaseline = 'alphabetic';
+
+  // park marker
+  const [pkx, pky] = S(...settings.chess.park);
+  ctx.strokeStyle = '#898781';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(pkx - 5, pky - 5, 10, 10);
+  ctx.fillStyle = '#898781';
+  ctx.font = '11px system-ui';
+  ctx.fillText('park', pkx + 8, pky + 4);
+
+  // home corner (0,0)
+  const [hx, hy] = S(0, 0);
+  ctx.fillStyle = '#5d5c57';
+  ctx.beginPath(); ctx.arc(hx, hy, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.fillText('0,0', hx + 6, hy - 6);
+
+  if (!link) {
+    ctx.fillStyle = '#898781';
+    ctx.font = '14px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('Connect over USB or start the simulator', w / 2, 22);
+    ctx.textAlign = 'start';
+    return;
+  }
+
+  // trail
+  if (settings.showTrail && trail.length > 1) {
+    ctx.strokeStyle = 'rgba(57,135,229,.45)';
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    trail.forEach(([x, y], k) => { const [px, py] = S(x, y); k ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+    ctx.stroke();
+  }
+
+  // gantry lines
+  const [cx, cy] = S(M.pos[0], M.pos[1]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(57,135,229,.5)';
+  ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, h); ctx.stroke();
+  ctx.strokeStyle = 'rgba(217,89,38,.5)';
+  ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(w, cy); ctx.stroke();
+
+  // target ghost
+  if (M.tgt[0] !== M.pos[0] || M.tgt[1] !== M.pos[1]) {
+    const [gx, gy] = S(M.tgt[0], M.tgt[1]);
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = '#f0efec';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(gx, gy, 9, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(gx, gy); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // carriage: ring = open, filled = closed
+  const closed = M.cfg?.g && M.gripOn && Math.abs(M.grip - M.cfg.g.close) < Math.abs(M.grip - M.cfg.g.open);
+  ctx.fillStyle = '#1a1a19';
+  ctx.beginPath(); ctx.arc(cx, cy, 12, 0, Math.PI * 2); ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = M.state === 'ALARM' ? '#d03b3b' : '#f0efec';
+  ctx.beginPath(); ctx.arc(cx, cy, 10, 0, Math.PI * 2); ctx.stroke();
+  if (closed) { ctx.fillStyle = '#fab219'; ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill(); }
+
+  // hover crosshair
+  if (hover && !task) {
+    let hx2 = hover.x, hy2 = hover.y;
+    const sq = squareAt(hover.x, hover.y);
+    if (settings.snap && sq) [hx2, hy2] = squareCenter(sq[0], sq[1]);
+    const [px, py] = S(hx2, hy2);
+    ctx.strokeStyle = 'rgba(240,239,236,.7)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px - 8, py); ctx.lineTo(px + 8, py); ctx.moveTo(px, py - 8); ctx.lineTo(px, py + 8); ctx.stroke();
+  }
+}
+
+function drawZ() {
+  const cv = $('#zgauge');
+  const { ctx, w, h } = fitCanvas(cv);
+  ctx.clearRect(0, 0, w, h);
+  const spm = settings.spm[2];
+  const travel = M.cfg?.ax[2].travel || 0;
+  const vals = [0, M.pos[2], M.tgt[2], settings.chess.zTravel, settings.chess.zPick, settings.chess.zPlace ?? 0];
+  if (travel) vals.push(travel);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 10) hi = lo + 10;
+  const top = 26, bot = h - 46;
+  // zUp: larger Z drawn higher. Default: Z+ goes down (switch at the top).
+  const yOf = z => {
+    const f = (z - lo) / (hi - lo);
+    return settings.zUp ? bot - f * (bot - top) : top + f * (bot - top);
+  };
+  const railX = w * 0.42;
+  ctx.fillStyle = '#898781';
+  ctx.font = '11px system-ui';
+  ctx.fillText('Z', 8, 15);
+  ctx.strokeStyle = '#383835';
+  ctx.lineWidth = 6;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(railX, top); ctx.lineTo(railX, bot); ctx.stroke();
+  ctx.lineCap = 'butt';
+
+  const mark = (z, label, color) => {
+    const y = yOf(z);
+    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(6, y); ctx.lineTo(w - 6, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = color;
+    ctx.fillText(label, w - 6 - ctx.measureText(label).width, y - 3);
+  };
+  mark(settings.chess.zTravel, 'travel', '#86b6ef');
+  mark(settings.chess.zPick, 'pick', '#ffd27a');
+  if (settings.chess.zPlace != null && settings.chess.zPlace !== settings.chess.zPick) mark(settings.chess.zPlace, 'place', '#9bd8b8');
+
+  if (!link) return;
+  const y = yOf(M.pos[2]);
+  // carriage
+  ctx.fillStyle = '#199e70';
+  ctx.fillRect(railX - 14, y - 12, 28, 14);
+  // jaws: gap follows the servo angle between close and open
+  let open = 0.5;
+  if (M.cfg?.g) {
+    const { open: o, close: c } = M.cfg.g;
+    open = o === c ? 0.5 : Math.max(0, Math.min(1, (M.grip - c) / (o - c)));
+  }
+  const gap = 3 + open * 12;
+  const dir = settings.zUp ? -1 : 1;
+  ctx.fillStyle = M.gripOn ? '#f0efec' : '#898781';
+  ctx.fillRect(railX - gap - 4, y + (dir > 0 ? 2 : -12 - 16), 4, 16);
+  ctx.fillRect(railX + gap, y + (dir > 0 ? 2 : -12 - 16), 4, 16);
+  ctx.fillStyle = '#f0efec';
+  ctx.font = '12px ' + getComputedStyle(document.body).getPropertyValue('--mono');
+  ctx.textAlign = 'center';
+  ctx.fillText(`${fmtPos(2, M.pos[2])}`, w / 2, h - 26);
+  ctx.fillStyle = '#898781';
+  ctx.font = '11px system-ui';
+  ctx.fillText(unitName(), w / 2, h - 12);
+  ctx.textAlign = 'start';
+  if (M.lim[2]) { ctx.fillStyle = '#fab219'; ctx.fillText('● limit', 8, 30 + 0); }
+}
+
+function niceTicks(lo, hi, n) {
+  const span = hi - lo || 1;
+  const step0 = span / n;
+  const mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0) || mag * 10;
+  const ticks = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi + step * 1e-9; t += step) ticks.push(Math.abs(t) < step * 1e-9 ? 0 : t);
+  return { ticks, step };
+}
+
+const chartHover = { chartPos: null, chartVel: null };
+function drawChart(id, pick) {
+  const cv = document.getElementById(id);
+  if (!cv.offsetParent) return;  // tab hidden
+  const { ctx, w, h } = fitCanvas(cv);
+  ctx.clearRect(0, 0, w, h);
+  const now = performance.now(), span = 20000;
+  const data = samples.filter(s => now - s.t <= span);
+  const L = 54, R = 12, T = 10, B = 24;
+  let lo = Infinity, hi = -Infinity;
+  for (const s of data) for (let i = 0; i < 3; i++) { const v = pick(s, i); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+  if (lo > 0) lo = 0;
+  if (hi < 0) hi = 0;
+  if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  const { ticks } = niceTicks(lo, hi, 4);
+  lo = Math.min(lo, ticks[0]); hi = Math.max(hi, ticks[ticks.length - 1]);
+  const xOf = t => L + (1 - (now - t) / span) * (w - L - R);
+  const yOf = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B);
+
+  ctx.font = '11px system-ui';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const t of ticks) {
+    const y = yOf(t);
+    ctx.strokeStyle = t === 0 ? '#383835' : '#2c2c2a';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(w - R, y); ctx.stroke();
+    ctx.fillStyle = '#898781';
+    ctx.fillText(Math.abs(t) >= 1000 ? t.toFixed(0) : +t.toFixed(2), L - 6, y);
+  }
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  for (let s = 0; s <= 20; s += 5) ctx.fillText(s ? `-${s}s` : 'now', xOf(now - s * 1000), h - 6);
+
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < 3; i++) {
+    ctx.strokeStyle = COLORS[i];
+    ctx.beginPath();
+    data.forEach((s, k) => { const x = xOf(s.t), y = yOf(pick(s, i)); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke();
+  }
+
+  const hx = chartHover[id];
+  if (hx != null && data.length && hx >= L && hx <= w - R) {
+    const tAt = now - (1 - (hx - L) / (w - L - R)) * span;
+    let best = data[0];
+    for (const s of data) if (Math.abs(s.t - tAt) < Math.abs(best.t - tAt)) best = s;
+    const x = xOf(best.t);
+    ctx.strokeStyle = '#898781';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, h - B); ctx.stroke();
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = COLORS[i];
+      ctx.strokeStyle = '#141413';
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, yOf(pick(best, i)), 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    const lines = [`${((now - best.t) / 1000).toFixed(1)} s ago`, ...AX.map((a, i) => `${a}  ${(+pick(best, i).toFixed(2)).toLocaleString()}`)];
+    ctx.font = '12px system-ui';
+    const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 30, bh = lines.length * 17 + 8;
+    let bx = x + 12;
+    if (bx + bw > w - R) bx = x - 12 - bw;
+    ctx.fillStyle = 'rgba(34,34,32,.96)';
+    ctx.strokeStyle = 'rgba(255,255,255,.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.roundRect(bx, T + 4, bw, bh, 6); ctx.fill(); ctx.stroke();
+    ctx.textAlign = 'left';
+    lines.forEach((l, k) => {
+      const y = T + 20 + k * 17;
+      if (k) { ctx.fillStyle = COLORS[k - 1]; ctx.fillRect(bx + 10, y - 7, 10, 3); }
+      ctx.fillStyle = k ? '#f0efec' : '#898781';
+      ctx.fillText(l, bx + (k ? 26 : 10), y);
+    });
+  }
+}
+
+function frame() {
+  if (dirty || hover) { drawBoard(); drawZ(); dirty = false; }
+  drawChart('chartPos', (s, i) => toUnit(i, s.p[i]));
+  drawChart('chartVel', (s, i) => toUnit(i, s.v[i]));
+  if (link && M.lastAt && performance.now() - M.lastAt > 2500 && !$('#banner').classList.contains('warn')) updateDom();
+  requestAnimationFrame(frame);
+}
+
+// =====================================================================
+// Console
+// =====================================================================
+const consoleEl = () => $('#console');
+function log(kind, text) {
+  const el = consoleEl();
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+  const d = document.createElement('div');
+  d.className = kind;
+  d.textContent = text;
+  el.appendChild(d);
+  while (el.childElementCount > 1500) el.firstChild.remove();
+  if (atBottom) el.scrollTop = el.scrollHeight;
+}
+function result(text, cls = '') {
+  const r = $('#results');
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  d.textContent = text;
+  r.appendChild(d);
+  r.scrollTop = r.scrollHeight;
+}
+
+let toastTimer;
+function toast(text, ms = 2500) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+// =====================================================================
+// Tests
+// =====================================================================
+function axisRange(i, rangeSteps) {
+  // positions to test inside, starting a little away from the switch
+  const c = M.cfg.ax[i];
+  const home = c.hdir < 0 ? 0 : c.travel;
+  const margin = c.backoff * 2;
+  return c.hdir < 0 ? [home + margin, home + rangeSteps] : [home - rangeSteps, home - margin];
+}
+const rnd = (a, b) => Math.round(a + Math.random() * (b - a));
+
+async function liftForXY(i) {
+  if (i < 2 && settings.liftZ && M.homed[2]) await moveAbs({ z: settings.chess.zTravel });
+}
+
+const TESTS = {
+  async repeat() {
+    const i = +$('#tRepAxis').value, cycles = +$('#tRepCycles').value;
+    const range = toSteps(i, +$('#tRepRange').value);
+    await runTask(`Lost-step check ${AX[i]}`, async () => {
+      if (!M.cfg) throw new Error('no config from board yet');
+      await liftForXY(i);
+      result(`— Lost-step check ${AX[i]}: ${cycles} cycles, range ${range} steps`);
+      await homeAxis(i);
+      const [lo, hi] = axisRange(i, range);
+      let worst = 0;
+      for (let c = 1; c <= cycles; c++) {
+        for (let k = 0; k < 6; k++) await moveAbs({ [AXL[i]]: rnd(lo, hi) });
+        const d = await homeAxis(i);
+        worst = Math.max(worst, Math.abs(d ?? 0));
+        result(`cycle ${c}: drift ${d > 0 ? '+' : ''}${d} steps`, Math.abs(d) <= 8 ? 'ok' : 'bad');
+      }
+      result(`worst drift ${worst} steps → ${worst <= 8 ? 'PASS (within switch repeatability)' : 'FAIL - steps are being lost; lower speed/accel or raise driver current'}`, worst <= 8 ? 'ok' : 'bad');
+    });
+  },
+
+  async speed() {
+    const i = +$('#tSpdAxis').value;
+    const from = +$('#tSpdFrom').value, stp = +$('#tSpdStep').value, to = +$('#tSpdTo').value;
+    const dist = toSteps(i, +$('#tSpdDist').value), tol = +$('#tSpdTol').value;
+    if (!(stp > 0) || !(from > 0) || to < from) { toast('Check the speed range'); return; }
+    await runTask(`Max speed finder ${AX[i]}`, async () => {
+      if (!M.cfg) throw new Error('no config from board yet');
+      const orig = M.cfg.ax[i].speed;
+      let lastGood = null;
+      result(`— Max speed ${AX[i]}: ${from}→${to} steps/s, ${dist} steps, tolerance ${tol}`);
+      try {
+        await liftForXY(i);
+        await homeAxis(i);
+        const [lo, hi] = axisRange(i, dist);
+        for (let sp = from; sp <= to; sp += stp) {
+          await cmd(`set ${AXL[i]} speed ${sp}`);
+          for (let r = 0; r < 3; r++) { await moveAbs({ [AXL[i]]: hi }); await moveAbs({ [AXL[i]]: lo }); }
+          const d = await homeAxis(i);
+          const good = Math.abs(d) <= tol;
+          result(`${sp} steps/s (${(sp / settings.spm[i]).toFixed(0)} mm/s): drift ${d}`, good ? 'ok' : 'bad');
+          if (!good) break;
+          lastGood = sp;
+        }
+        if (lastGood) result(`max reliable ≈ ${lastGood} steps/s. Use ~70% of it (${Math.round(lastGood * 0.7)}) for daily running.`, 'ok');
+        else result('Lost steps even at the start speed - check current / wiring / mechanics.', 'bad');
+      } finally {
+        sendLine(`set ${AXL[i]} speed ${orig}`);
+        result(`speed restored to ${orig}`);
+      }
+    });
+  },
+
+  async pingpong() {
+    const i = +$('#tPpAxis').value, cycles = +$('#tPpCycles').value;
+    const dist = toSteps(i, +$('#tPpDist').value);
+    await runTask(`Ping-pong ${AX[i]}`, async () => {
+      await liftForXY(i);
+      const a = M.pos[i], b = a + dist;
+      result(`— Ping-pong ${AX[i]} ${a} ↔ ${b}, ${cycles} cycles`);
+      const t0 = performance.now();
+      for (let c = 1; c <= cycles; c++) {
+        await moveAbs({ [AXL[i]]: b });
+        await moveAbs({ [AXL[i]]: a });
+        if (c % 5 === 0 || c === cycles) result(`${c}/${cycles} cycles`);
+      }
+      result(`done in ${((performance.now() - t0) / 1000).toFixed(1)} s. Run “Lost-step check” to verify nothing slipped.`, 'ok');
+    });
+  },
+
+  async tour() {
+    const mode = $('#tTourMode').value, dwell = +$('#tTourDwell').value;
+    await runTask('Square tour', async () => {
+      const list = [];
+      if (mode === 'corners') list.push([0, 0], [7, 0], [7, 7], [0, 7], [0, 0]);
+      else for (let r = 0; r < 8; r++) for (let k = 0; k < 8; k++) list.push([r % 2 ? 7 - k : k, r]);
+      result(`— Square tour (${list.length} stops)`);
+      for (const [f, r] of list) {
+        const [x, y] = squareCenter(f, r);
+        await safeMoveXY(x, y);
+        $('#hoverInfo').textContent = `at ${squareName(f, r)}`;
+        await sleep(dwell);
+      }
+      result('tour finished', 'ok');
+    });
+  },
+
+  async grip() {
+    const n = +$('#tGripN').value;
+    await runTask('Gripper cycle', async () => {
+      result(`— Gripper cycle ×${n}`);
+      for (let k = 1; k <= n; k++) {
+        await gripCmd('close'); await sleep(250);
+        await gripCmd('open'); await sleep(250);
+      }
+      result('gripper cycle finished', 'ok');
+    });
+  },
+
+  async coil() {
+    const i = +$('#tCoilAxis').value;
+    await runTask(`Slow ticks ${AX[i]}`, async () => {
+      result(`— 40 single steps on ${AX[i]} at 10/s: you should feel each tick`);
+      for (let k = 0; k < 40; k++) { await cmd(`rel ${AXL[i]} 1`); await sleep(100); }
+      result('done. If it only buzzed/shook: swap one coil pair or check the driver current.', 'ok');
+    });
+  },
+};
+
+// =====================================================================
+// Game - game_server.py plays Stockfish, detects your move with the
+// camera (or you type it) and drives the robot. We poll its state.
+// =====================================================================
+const PHASE_LABEL = {
+  INIT: 'Starting', BASELINE: 'Set up board', WAITING_HUMAN: 'Your move', DETECTING: 'Detecting',
+  CONFIRM: 'Confirm move', ENGINE_THINKING: 'Thinking', ARM_MOVING: 'Robot moving', ARM_ERROR: 'Robot stopped',
+  WAIT_REBASELINE: 'Re-baseline', GAME_OVER: 'Game over',
+};
+const NO_SERVER_HINT = $('#gameStatus').innerHTML;
+
+async function pollGame() {
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    game = await r.json();
+  } catch (e) {
+    game = null;
+  }
+  boardPieces = fenPieces(game?.fen);
+  updateGame();
+  updateDom();
+  clearTimeout(pollGame.timer);
+  pollGame.timer = setTimeout(pollGame, robotBusy() ? 400 : 700);
+}
+
+// GET a game endpoint, then refresh at once.
+async function gameApi(path) {
+  try {
+    const r = await fetch(path, { cache: 'no-store' });
+    if (!r.ok) throw new Error(await r.text() || 'HTTP ' + r.status);
+  } catch (e) {
+    toast(e.message, 4000);
+  }
+  pollGame();
+}
+
+function confirmMove(uci) {
+  uci = String(uci).trim().toLowerCase();
+  if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) { toast('Moves look like e2e4 (from + to square)'); return; }
+  $('#gUci').value = '';
+  gameApi('/api/confirm_move?uci=' + uci);
+}
+
+function updateGame() {
+  const g = game, ph = g?.phase || 'OFFLINE';
+  const pill = $('#gamePhase');
+  pill.textContent = PHASE_LABEL[ph] || ph;
+  pill.className = 'pill g-' + ph;
+  const show = (id, on) => { $(id).hidden = !on; };
+  if (!g) {
+    $('#gameStatus').innerHTML = serverMode ? 'Lost the game server - is game_server.py still running?' : NO_SERVER_HINT;
+    $('#gameInfo').textContent = '';
+    for (const id of ['#gBaseline', '#gMoved', '#gResume', '#gSkip', '#armBar']) show(id, false);
+    $('#gNew').disabled = $('#gConfirm').disabled = $('#gUci').disabled = true;
+    $('#gCands').innerHTML = '';
+    return;
+  }
+  $('#gameStatus').textContent = g.status;
+  $('#gameInfo').textContent = (g.engine === 'stockfish' ? 'Stockfish' : 'no Stockfish: ' + g.engine) +
+    ' · ' + (g.has_camera ? `${g.camera} · ${g.fps} fps` : 'no camera - type your moves');
+
+  const base = ph === 'BASELINE' || ph === 'WAIT_REBASELINE';
+  show('#gBaseline', base);
+  $('#gBaseline').textContent = !g.has_camera ? '▶ Start game' : ph === 'WAIT_REBASELINE' ? '📸 Re-baseline' : '📸 Capture baseline';
+  show('#gMoved', g.has_camera && ph === 'WAITING_HUMAN');
+  show('#gResume', ph === 'ARM_ERROR');
+  show('#gSkip', ph === 'ARM_ERROR');
+  $('#gNew').disabled = false;
+  const canMove = ph === 'WAITING_HUMAN' || ph === 'CONFIRM';
+  $('#gConfirm').disabled = $('#gUci').disabled = !canMove;
+
+  // detected candidates
+  const cands = ph === 'CONFIRM' ? g.candidates || [] : [];
+  const key = JSON.stringify(cands);
+  if ($('#gCands').dataset.key !== key) {
+    $('#gCands').dataset.key = key;
+    $('#gCands').innerHTML = '';
+    cands.forEach((c, k) => {
+      const b = document.createElement('button');
+      b.className = k === 0 ? 'best' : '';
+      b.innerHTML = `${c.san}<small>${c.uci}${c.score != null ? ' · ' + c.score : ''}</small>`;
+      b.title = 'Confirm this move';
+      b.onclick = () => confirmMove(c.uci);
+      $('#gCands').append(b);
+    });
+  }
+
+  // robot progress
+  const wp = g.waypoints || [], armOn = ph === 'ARM_MOVING' || ph === 'ARM_ERROR';
+  show('#armBar', ph === 'ARM_MOVING' && wp.length > 0);
+  $('#armBar div').style.width = wp.length ? `${Math.min(100, (g.arm_step + 1) / wp.length * 100)}%` : '0';
+
+  // move list in pairs
+  const mkey = g.moves.length + ':' + (g.moves.at(-1)?.uci || '');
+  const mv = $('#gMoves');
+  if (mv.dataset.key !== mkey) {
+    mv.dataset.key = mkey;
+    mv.innerHTML = '';
+    for (let k = 0; k < g.moves.length; k += 2) {
+      const n = document.createElement('span');
+      n.className = 'n'; n.textContent = `${k / 2 + 1}.`;
+      const w = document.createElement('span'); w.textContent = g.moves[k].san;
+      const b = document.createElement('span'); b.textContent = g.moves[k + 1]?.san || '';
+      mv.append(n, w, b);
+    }
+    mv.scrollTop = mv.scrollHeight;
+  }
+
+  // robot plan
+  const plan = $('#gPlan');
+  const pkey = JSON.stringify(wp.map(p => p.desc)) + (armOn ? g.arm_step : wp.length);
+  if (plan.dataset.key !== pkey) {
+    plan.dataset.key = pkey;
+    plan.innerHTML = '';
+    const at = armOn ? g.arm_step : wp.length;
+    wp.forEach((p, k) => {
+      const li = document.createElement('li');
+      li.className = k < at ? 'done' : k === at ? 'now' : '';
+      li.textContent = p.desc + ' ';
+      const num = document.createElement('span');
+      num.className = 'num';
+      num.textContent = `(${p.x}, ${p.y}, z ${p.z})`;
+      li.append(num);
+      plan.append(li);
+    });
+    plan.querySelector('.now')?.scrollIntoView({ block: 'nearest' });
+  }
+  $('#gFen').textContent = 'FEN ' + g.fen;
+
+  // camera
+  $('#camDetails').hidden = !g.has_camera;
+  updateCam();
+}
+
+function updateCam() {
+  const img = $('#camImg');
+  const want = game?.has_camera && $('#camDetails').open ? `/${$('#camView').value}.mjpg` : '';
+  if ((img.getAttribute('src') || '') !== want) {
+    if (want) img.src = want; else img.removeAttribute('src');   // closing stops the stream
+  }
+}
+
+function buildCornerPads() {
+  const names = ['Top-left', 'Top-right', 'Bottom-right', 'Bottom-left'];
+  const host = $('#pads');
+  names.forEach((name, i) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'pad-wrap';
+    wrap.innerHTML = `<b>${name}</b><div class="pad">
+      <span></span><button data-d="0,-1" title="up">↑</button><span></span>
+      <button data-d="-1,0" title="left">←</button><span></span><button data-d="1,0" title="right">→</button>
+      <span></span><button data-d="0,1" title="down">↓</button><span></span></div>`;
+    for (const b of wrap.querySelectorAll('button')) {
+      b.className = 'small';
+      b.onclick = () => {
+        const [dx, dy] = b.dataset.d.split(',').map(Number), k = +$('#padStep').value;
+        fetch(`/move?i=${i}&dx=${dx * k}&dy=${dy * k}`).catch(e => toast(e.message));
+      };
+    }
+    host.append(wrap);
+  });
+}
+
+// Board calibration lives in gantry_calibration.json on the server, so the
+// robot's moves and this view always agree.
+async function loadServerCal() {
+  try {
+    const r = await fetch('/api/calibration', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    settings.chess = { ...settings.chess, ...(await r.json()) };
+    saveSettings();
+    fillCalForm();
+    dirty = true;
+  } catch (e) {
+    toast('Could not read the calibration from the server: ' + e.message, 5000);
+  }
+}
+function saveServerCal() {
+  if (!serverMode) return;
+  clearTimeout(saveServerCal.timer);
+  saveServerCal.timer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/calibration', { method: 'POST', body: JSON.stringify(settings.chess) });
+      if (!r.ok) throw new Error(await r.text());
+    } catch (e) {
+      toast('Calibration not saved on the server: ' + e.message, 5000);
+    }
+  }, 300);
+}
+
+// =====================================================================
+// Event wiring
+// =====================================================================
+function bindCheckbox(id, key, after) {
+  const el = $(id);
+  el.checked = !!settings[key];
+  el.addEventListener('change', () => { settings[key] = el.checked; saveSettings(); dirty = true; after?.(); });
+}
+
+function fillCalForm() {
+  const c = settings.chess;
+  $('#calA1x').value = c.a1[0]; $('#calA1y').value = c.a1[1];
+  $('#calH8x').value = c.h8[0]; $('#calH8y').value = c.h8[1];
+  $('#calParkx').value = c.park[0]; $('#calParky').value = c.park[1];
+  $('#calZTravel').value = c.zTravel; $('#calZPick').value = c.zPick;
+  $('#calZPlace').value = c.zPlace ?? '';
+  $('#calG0x').value = c.grave0?.[0] ?? ''; $('#calG0y').value = c.grave0?.[1] ?? '';
+  $('#calFilesY').checked = c.filesAlongY;
+  $('#calWhere').textContent = serverMode ? 'Saved on the game server (gantry_calibration.json).' : 'Saved in this browser only - run game_server.py to use it for games.';
+}
+function readCalForm() {
+  const c = settings.chess, n = id => Number($(id).value) || 0;
+  c.a1 = [n('#calA1x'), n('#calA1y')];
+  c.h8 = [n('#calH8x'), n('#calH8y')];
+  c.park = [n('#calParkx'), n('#calParky')];
+  c.zTravel = n('#calZTravel');
+  c.zPick = n('#calZPick');
+  c.zPlace = $('#calZPlace').value === '' ? null : n('#calZPlace');
+  c.grave0 = $('#calG0x').value === '' || $('#calG0y').value === '' ? null : [n('#calG0x'), n('#calG0y')];
+  c.filesAlongY = $('#calFilesY').checked;
+  saveSettings();
+  saveServerCal();
+  dirty = true;
+}
+
+function wire() {
+  $('#btnConnect').onclick = connectSerial;
+  $('#btnSim').onclick = () => attachLink(new SimLink(), 'simulator');
+  $('#btnDisconnect').onclick = disconnect;
+  $('#btnEstop').onclick = () => { sendRaw('!'); abortTask(); stopAllJogs(); };
+  $('#btnStop').onclick = () => { abortTask(); stopAllJogs(); sendLine('stop'); };
+  $('#btnUnlock').onclick = () => sendLine('unlock');
+  $('#btnHomeAll').onclick = () => { if (requireIdle()) sendLine('home'); };
+  $('#btnDrivers').onclick = () => {
+    if (M.en && !confirm('Disable drivers? Motors go limp (Z may drop) and homing is lost.')) return;
+    sendLine(M.en ? 'en 0' : 'en 1');
+  };
+  const units = $('#units');
+  units.value = settings.units;
+  units.onchange = () => { settings.units = units.value; saveSettings(); updateJogUi(); updateDom(); };
+
+  bindCheckbox('#optSnap', 'snap');
+  bindCheckbox('#optLift', 'liftZ');
+  bindCheckbox('#optPieces', 'showPieces');
+  bindCheckbox('#optTrail', 'showTrail');
+  bindCheckbox('#optFlipX', 'flipX');
+  bindCheckbox('#optFlipY', 'flipY');
+  bindCheckbox('#optZUp', 'zUp');
+  bindCheckbox('#optShowStatus', 'showStatus');
+
+  // board interaction
+  const board = $('#board');
+  board.addEventListener('mousemove', e => {
+    if (!view) return;
+    const r = board.getBoundingClientRect();
+    const [x, y] = view.toSteps(e.clientX - r.left, e.clientY - r.top);
+    hover = { x, y };
+    const sq = squareAt(x, y);
+    $('#hoverInfo').textContent = `x ${fmtPos(0, x)}  y ${fmtPos(1, y)} ${unitName()}` + (sq ? `  ·  ${squareName(...sq)}` : '') + '  ·  click to move';
+  });
+  board.addEventListener('mouseleave', () => { hover = null; dirty = true; });
+  board.addEventListener('click', e => {
+    if (!view || !link) return;
+    const r = board.getBoundingClientRect();
+    let [x, y] = view.toSteps(e.clientX - r.left, e.clientY - r.top);
+    const sq = squareAt(x, y);
+    if (settings.snap && sq) [x, y] = squareCenter(sq[0], sq[1]);
+    runTask(sq && settings.snap ? `Go to ${squareName(...sq)}` : 'Go to point', () => safeMoveXY(x, y));
+  });
+
+  // gripper
+  const slider = $('#gripSlider');
+  let gripSendTimer = null;
+  slider.addEventListener('pointerdown', () => { gripDragging = true; });
+  slider.addEventListener('pointerup', () => { gripDragging = false; });
+  slider.addEventListener('input', () => {
+    if (gripSendTimer) return;
+    gripSendTimer = setTimeout(() => { gripSendTimer = null; sendLine('grip ' + slider.value, true); }, 80);
+  });
+  slider.addEventListener('change', () => sendLine('grip ' + slider.value));
+  $('#gripOpen').onclick = () => sendLine('grip open');
+  $('#gripClose').onclick = () => sendLine('grip close');
+  $('#gripOff').onclick = () => sendLine('grip off');
+  for (const b of $$('[data-gset]')) b.onclick = () => { $('#' + b.dataset.gset).value = slider.value; };
+  $('#gApply').onclick = () => {
+    const vals = { open: +$('#gOpen').value, close: +$('#gClose').value, speed: +$('#gSpeed').value };
+    runTask('Gripper settings', async () => {
+      for (const [k, v] of Object.entries(vals)) if (Number.isFinite(v) && v !== M.cfg?.g?.[k]) await cmd(`set g ${k} ${v}`);
+      toast('Gripper settings written - Save to EEPROM to keep them');
+    });
+  };
+
+  // chess
+  fillCalForm();
+  for (const id of ['#calA1x', '#calA1y', '#calH8x', '#calH8y', '#calParkx', '#calParky', '#calG0x', '#calG0y', '#calZTravel', '#calZPick', '#calZPlace', '#calFilesY']) {
+    $(id).addEventListener('change', readCalForm);
+  }
+  for (const b of $$('[data-cal]')) {
+    b.onclick = () => {
+      if (!link) return toast('Not connected');
+      const k = b.dataset.cal, c = settings.chess;
+      if (k.startsWith('z')) c[k] = M.pos[2];
+      else c[k] = [M.pos[0], M.pos[1]];
+      saveSettings(); saveServerCal(); fillCalForm(); dirty = true;
+      toast(`${k} set from current position`);
+    };
+  }
+  $('#btnSqGo').onclick = () => {
+    const s = parseSquare($('#sqGo').value);
+    if (!s) return toast('Enter a square like e4');
+    runTask(`Go to ${squareName(...s)}`, () => safeMoveXY(...squareCenter(...s)));
+  };
+  $('#sqGo').addEventListener('keydown', e => { if (e.key === 'Enter') $('#btnSqGo').click(); });
+  $('#btnPark').onclick = () => runTask('Park', () => safeMoveXY(...settings.chess.park));
+
+  // game
+  $('#gBaseline').onclick = () => gameApi('/api/capture_baseline');
+  $('#gMoved').onclick = () => gameApi('/api/human_moved');
+  $('#gResume').onclick = () => gameApi('/api/arm_resume');
+  $('#gSkip').onclick = () => { if (confirm('Finish the robot\'s move by hand first, then press OK.')) gameApi('/api/arm_skip'); };
+  $('#gNew').onclick = () => {
+    if (game?.moves?.length && !confirm('Abandon this game and start a new one?')) return;
+    gameApi('/api/new_game');
+  };
+  $('#gConfirm').onclick = () => confirmMove($('#gUci').value);
+  $('#gUci').addEventListener('keydown', e => { if (e.key === 'Enter') $('#gConfirm').click(); });
+  $('#camDetails').addEventListener('toggle', updateCam);
+  $('#camView').onchange = updateCam;
+  buildCornerPads();
+
+  // tests
+  for (const b of $$('[data-test]')) b.onclick = () => TESTS[b.dataset.test]();
+  $('#btnClearResults').onclick = () => { $('#results').innerHTML = ''; };
+
+  // tabs
+  for (const t of $$('.tab')) {
+    t.onclick = () => {
+      for (const x of $$('.tab')) x.classList.toggle('active', x === t);
+      for (const p of $$('.pane')) p.classList.toggle('active', p.id === 'pane-' + t.dataset.tab);
+    };
+  }
+  for (const id of ['chartPos', 'chartVel']) {
+    const cv = document.getElementById(id);
+    cv.addEventListener('mousemove', e => { chartHover[id] = e.clientX - cv.getBoundingClientRect().left; });
+    cv.addEventListener('mouseleave', () => { chartHover[id] = null; });
+  }
+
+  // console
+  const hist = [];
+  let histPos = 0;
+  const cin = $('#consoleIn');
+  const send = () => {
+    const v = cin.value.trim();
+    if (!v) return;
+    if (v === '!') sendRaw('!'); else sendLine(v);
+    hist.push(v); histPos = hist.length; cin.value = '';
+  };
+  $('#consoleSend').onclick = send;
+  cin.addEventListener('keydown', e => {
+    if (e.key === 'Enter') send();
+    else if (e.key === 'ArrowUp' && histPos > 0) { cin.value = hist[--histPos]; e.preventDefault(); }
+    else if (e.key === 'ArrowDown') { histPos = Math.min(hist.length, histPos + 1); cin.value = hist[histPos] || ''; e.preventDefault(); }
+  });
+  for (const b of $$('[data-quick]')) b.onclick = () => sendLine(b.dataset.quick);
+  $('#btnClearConsole').onclick = () => { consoleEl().innerHTML = ''; };
+
+  // settings
+  buildCfgTable();
+  fillCfgForm();
+  $('#cfgWrite').onclick = writeConfig;
+  $('#cfgSave').onclick = () => sendLine('save');
+  $('#cfgRead').onclick = () => sendLine('cfg');
+  $('#cfgDefaults').onclick = () => { if (confirm('Load firmware default settings? (not saved until you press Save)')) sendLine('defaults'); };
+
+  // keyboard
+  const KEYS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowDown: [1, -1], ArrowUp: [1, 1], PageDown: [2, -1], PageUp: [2, 1] };
+  const typing = e => ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'checkbox' && e.target.type !== 'range';
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { $('#btnEstop').click(); e.preventDefault(); return; }
+    if (typing(e)) return;
+    if (KEYS[e.key]) {
+      e.preventDefault();
+      if (!e.repeat) jogStart(...KEYS[e.key]);
+    } else if (e.key === ' ') { e.preventDefault(); $('#btnStop').click(); }
+    else if (e.key === 'o' || e.key === 'O') sendLine('grip open');
+    else if (e.key === 'c' || e.key === 'C') sendLine('grip close');
+  });
+  window.addEventListener('keyup', e => { if (KEYS[e.key]) jogStop(KEYS[e.key][0]); });
+  window.addEventListener('blur', stopAllJogs);
+}
+
+// =====================================================================
+// Simulator - speaks the same protocol as firmware/chess_robot.ino
+// =====================================================================
+const H = { NONE: 0, SEEK: 1, BACK1: 2, SLOW: 3, BACK2: 4 };
+const SIM_START = 100;
+const SIM_CFG_KEY = 'chessbot.sim.eeprom';
+
+class SimBot {
+  constructor(out) {
+    this.out = l => queueMicrotask(() => out(l));
+    this.loadCfg();
+    this.physTravel = [32000, 32000, 12000];  // where the far frame end is, steps from the switch
+    this.stall = [4200, 4200, 3000];          // above this the simulated motor skips steps
+    const phys0 = [14000, 9000, 3000];        // where the carriage happens to be at power-on
+    this.ax = [0, 1, 2].map(i => ({
+      pos: 0, posF: 0, tgt: 0, pending: 0, hasPending: false, dir: 0, v: 0, cap: 0, cs: false,
+      limit: false, homed: false, home: H.NONE, hit: false, drift: 0, driftValid: false, jogUntil: 0, phys: phys0[i],
+    }));
+    this.alarm = false; this.drivers = true; this.homeAllStage = 0;
+    this.grip = { pos: 90, tgt: 90, on: false };
+    this.buf = ''; this.statusNow = false; this.lastStatus = 0; this.last = performance.now(); this.ready = false;
+    this.bootT = setTimeout(() => {
+      this.grip.pos = this.grip.tgt = this.cfg.g.open;
+      this.out('@BOOT ChessBot-SIM 1.0');
+      this.printCfg();
+      this.out('Type help for commands');
+      this.ready = true; this.statusNow = true;
+    }, 500);
+    this.timer = setInterval(() => this.tick(), 10);
+  }
+  destroy() { clearInterval(this.timer); clearTimeout(this.bootT); }
+  defaults() {
+    // Faster than the firmware defaults so the demo isn't sluggish.
+    this.cfg = {
+      ax: [0, 1, 2].map(i => ({ speed: i < 2 ? 3000 : 2000, accel: 6000, hspeed: 1200, travel: 0, backoff: 200, hdir: -1, inv: 0, nc: 0, home: 1 })),
+      g: { open: 90, close: 30, speed: 180 },
+    };
+  }
+  loadCfg() {
+    try { const s = JSON.parse(localStorage.getItem(SIM_CFG_KEY)); if (s?.ax?.length === 3) { this.cfg = s; return; } } catch (e) { /* ignore */ }
+    this.defaults();
+  }
+
+  // ----- helpers -----
+  homingActive() { return this.homeAllStage > 0 || this.ax.some(a => a.home !== H.NONE); }
+  gripMoving() { return this.grip.on && this.grip.pos !== this.grip.tgt; }
+  busy() { return this.ax.some(a => a.dir) || this.homingActive() || this.gripMoving(); }
+  ok(c) { this.out('@OK ' + c); this.statusNow = true; }
+  err(m) { this.out('@ERR ' + m); }
+  hardStop(i) { const a = this.ax[i]; a.dir = 0; a.v = 0; a.posF = a.pos; a.tgt = a.pos; a.hasPending = false; a.jogUntil = 0; }
+  stopDist(i) { const a = this.ax[i]; return Math.floor(a.v * a.v / (2 * this.cfg.ax[i].accel)) + 1; }
+  decelStop(i) {
+    const a = this.ax[i];
+    a.hasPending = false; a.jogUntil = 0;
+    if (!a.dir) return;
+    if (a.cs) { this.hardStop(i); return; }
+    const d = this.stopDist(i);
+    if ((a.tgt - a.pos) * a.dir > d) a.tgt = a.pos + a.dir * d;
+  }
+  clampT(i, t) { const c = this.cfg.ax[i]; return this.ax[i].homed && c.travel > 0 ? Math.max(0, Math.min(c.travel, t)) : t; }
+  startMove(i, t, cap, cs) {
+    const a = this.ax[i];
+    if (a.dir && cs) this.hardStop(i);
+    a.cap = cap; a.cs = cs;
+    if (a.dir) {
+      if ((t - a.pos) * a.dir >= this.stopDist(i)) { a.tgt = t; a.hasPending = false; }
+      else { this.decelStop(i); a.pending = t; a.hasPending = true; }
+      return;
+    }
+    a.tgt = t;
+    if (t === a.pos) return;
+    a.dir = t > a.pos ? 1 : -1;
+    a.v = cs ? cap : SIM_START;
+    a.posF = a.pos;
+  }
+  stopAll(markUnhomed) {
+    for (let j = 0; j < 3; j++) {
+      if (markUnhomed && this.ax[j].dir) this.ax[j].homed = false;
+      this.hardStop(j); this.ax[j].home = H.NONE;
+    }
+    this.homeAllStage = 0;
+  }
+  limitAlarm(i) { this.stopAll(true); this.ax[i].homed = false; this.alarm = true; this.out('@ALARM limit ' + AX[i]); this.statusNow = true; }
+  estop() { this.stopAll(true); this.alarm = true; this.out('@ALARM estop'); this.statusNow = true; }
+
+  // ----- motion -----
+  stepAxis(i, h) {
+    const a = this.ax[i], c = this.cfg.ax[i];
+    a.limit = (a.phys <= 0) !== !!c.nc;  // switch sits at the low end of the frame
+    if (!a.dir) return;
+    if (a.limit && a.dir === c.hdir) {
+      if (a.home === H.SEEK || a.home === H.SLOW) { a.hit = true; this.hardStop(i); } else this.limitAlarm(i);
+      return;
+    }
+    const rem = (a.tgt - a.posF) * a.dir;
+    let v;
+    if (a.cs) v = a.cap;
+    else {
+      v = a.v + c.accel * h;
+      if (v > a.cap) v = Math.max(a.cap, a.v - c.accel * h);
+      const vd = Math.sqrt(2 * c.accel * Math.max(rem, 0));
+      if (v > vd) v = vd;
+      if (v < SIM_START) v = SIM_START;
+    }
+    a.v = v;
+    let d = v * h, arrived = false;
+    if (d >= rem) { d = Math.max(rem, 0); arrived = true; }
+    a.posF += d * a.dir;
+    a.pos = Math.round(a.posF);
+    const eff = v > this.stall[i] ? 0.5 + Math.random() * 0.4 : 1;  // stalled motor misses steps
+    a.phys = Math.max(-25, Math.min(this.physTravel[i] + 25, a.phys + d * a.dir * (c.inv ? -1 : 1) * eff));
+    if (arrived) {
+      a.posF = a.pos = a.tgt; a.dir = 0; a.v = 0; this.statusNow = true;
+      if (a.hasPending) { a.hasPending = false; this.startMove(i, a.pending, a.cap, false); }
+    }
+  }
+
+  // ----- homing -----
+  homePos(i) { return this.cfg.ax[i].hdir > 0 ? this.cfg.ax[i].travel : 0; }
+  homeFail(i, why) {
+    for (let j = 0; j < 3; j++) if (this.ax[j].home !== H.NONE) { this.hardStop(j); this.ax[j].home = H.NONE; }
+    this.homeAllStage = 0;
+    this.out(`@HOME ${AX[i]} fail ${why}`); this.statusNow = true;
+  }
+  startHoming(i) {
+    const a = this.ax[i], c = this.cfg.ax[i];
+    this.hardStop(i); a.hit = false;
+    if (a.limit) { a.home = H.BACK1; this.startMove(i, a.pos - c.hdir * c.backoff, c.hspeed, true); }
+    else {
+      a.home = H.SEEK;
+      const seek = c.travel > 0 ? Math.floor(c.travel * 1.5) : 200000;
+      this.startMove(i, a.pos + c.hdir * seek, c.hspeed, true);
+    }
+  }
+  updateHoming(i) {
+    const a = this.ax[i], c = this.cfg.ax[i];
+    if (a.home === H.NONE || a.dir) return;
+    if (a.home === H.SEEK) {
+      if (!a.hit) return this.homeFail(i, 'switch not found');
+      a.hit = false; a.home = H.BACK1;
+      this.startMove(i, a.pos - c.hdir * c.backoff, c.hspeed, true);
+    } else if (a.home === H.BACK1) {
+      if (a.limit) return this.homeFail(i, 'switch still pressed after backoff');
+      a.home = H.SLOW;
+      this.startMove(i, a.pos + c.hdir * c.backoff * 3, Math.max(c.hspeed / 5, 20), true);
+    } else if (a.home === H.SLOW) {
+      if (!a.hit) return this.homeFail(i, 'switch not found on slow approach');
+      a.hit = false;
+      a.driftValid = a.homed;
+      a.drift = a.pos - (this.homePos(i) + c.hdir * c.backoff);
+      a.home = H.BACK2;
+      this.startMove(i, a.pos - c.hdir * c.backoff, c.hspeed, true);
+    } else if (a.home === H.BACK2) {
+      a.pos = a.posF = a.tgt = this.homePos(i);
+      a.homed = true; a.home = H.NONE;
+      this.out(`@HOME ${AX[i]} ok ${a.driftValid ? a.drift : '-'}`); this.statusNow = true;
+    }
+  }
+  startHomeXY() {
+    this.homeAllStage = 2;
+    let any = false;
+    for (let i = 0; i < 2; i++) if (this.cfg.ax[i].home) { this.startHoming(i); any = true; }
+    if (!any) this.homeAllStage = 0;
+  }
+  homeAll() {
+    this.alarm = false;
+    if (this.cfg.ax[2].home) { this.homeAllStage = 1; this.startHoming(2); } else this.startHomeXY();
+  }
+  updateHomeAll() {
+    if (this.homeAllStage === 1 && this.ax[2].home === H.NONE) this.startHomeXY();
+    else if (this.homeAllStage === 2 && this.ax[0].home === H.NONE && this.ax[1].home === H.NONE) {
+      this.homeAllStage = 0; this.out('@HOME ALL ok'); this.statusNow = true;
+    }
+  }
+
+  // ----- gripper -----
+  gripTo(deg) {
+    this.grip.tgt = Math.max(0, Math.min(180, Math.round(deg)));
+    this.grip.on = true;
+    if (!this.cfg.g.speed) this.grip.pos = this.grip.tgt;
+  }
+  updateGrip(dt) {
+    if (!this.gripMoving()) return;
+    const step = this.cfg.g.speed * dt, diff = this.grip.tgt - this.grip.pos;
+    this.grip.pos = Math.abs(diff) <= step ? this.grip.tgt : this.grip.pos + Math.sign(diff) * step;
+    if (!this.gripMoving()) this.statusNow = true;
+  }
+
+  // ----- reports -----
+  printStatus() {
+    const st = this.alarm ? 'ALARM' : this.homingActive() ? 'HOME' : this.busy() ? 'RUN' : 'IDLE';
+    let lim = 0, hom = 0;
+    this.ax.forEach((a, i) => { if (a.limit) lim |= 1 << i; if (a.homed) hom |= 1 << i; });
+    const A = this.ax;
+    this.out(`@S ${st} ${A[0].pos} ${A[1].pos} ${A[2].pos} ${A[0].tgt} ${A[1].tgt} ${A[2].tgt} ` +
+      `${Math.trunc(A[0].v * A[0].dir)} ${Math.trunc(A[1].v * A[1].dir)} ${Math.trunc(A[2].v * A[2].dir)} ` +
+      `${lim} ${hom} ${Math.round(this.grip.pos)} ${this.grip.on ? 1 : 0} ${this.drivers ? 1 : 0}`);
+  }
+  printCfg() {
+    this.cfg.ax.forEach((c, i) => this.out(`@C ${AX[i]} ${Math.trunc(c.speed)} ${Math.trunc(c.accel)} ${Math.trunc(c.hspeed)} ${c.travel} ${c.backoff} ${c.hdir} ${c.inv} ${c.nc} ${c.home}`));
+    this.out(`@C G ${this.cfg.g.open} ${this.cfg.g.close} ${this.cfg.g.speed}`);
+  }
+
+  // ----- serial -----
+  receive(text) {
+    for (const ch of text) {
+      if (ch === '!') { this.estop(); continue; }
+      if (ch === '\r') continue;
+      if (ch === '\n') { const l = this.buf; this.buf = ''; if (this.ready) this.handle(l.toLowerCase()); continue; }
+      if (this.buf.length < 63) this.buf += ch;
+    }
+  }
+  parseAxes(tok, first) {
+    const v = [0, 0, 0], has = [false, false, false];
+    for (let k = first; k < tok.length; k++) {
+      const i = 'xyz'.indexOf(tok[k][0]);
+      if (i < 0) return null;
+      let num = tok[k].slice(1);
+      if (num === '') { if (++k >= tok.length) return null; num = tok[k]; }
+      if (!/^[-+]?\d+$/.test(num)) return null;
+      v[i] = parseInt(num, 10); has[i] = true;
+    }
+    return { v, has };
+  }
+  canMove() {
+    if (this.alarm) { this.err('alarm active - send unlock or home'); return false; }
+    if (!this.drivers) { this.err('drivers disabled - send en 1'); return false; }
+    if (this.homingActive()) { this.err('homing in progress'); return false; }
+    return true;
+  }
+  handle(line) {
+    const tok = line.split(/[\s,]+/).filter(Boolean);
+    if (!tok.length) return;
+    const cmd = tok[0], ax = c => (c && c.length ? 'xyz'.indexOf(c[0]) : -1);
+    const stoppedOrGrip = () => !this.busy() || (this.gripMoving() && !this.ax.some(a => a.dir) && !this.homingActive());
+    if (cmd === 'move' || cmd === 'rel') {
+      if (!this.canMove()) return;
+      const p = tok.length >= 2 && this.parseAxes(tok, 1);
+      if (!p) return this.err('usage: move x <steps> y <steps> z <steps>');
+      for (let i = 0; i < 3; i++) {
+        if (!p.has[i]) continue;
+        const a = this.ax[i], from = a.hasPending ? a.pending : a.tgt;
+        this.startMove(i, this.clampT(i, cmd === 'rel' ? from + p.v[i] : p.v[i]), this.cfg.ax[i].speed, false);
+        a.jogUntil = 0;
+      }
+      this.ok(cmd);
+    } else if (cmd === 'jog') {
+      const i = tok.length >= 3 ? ax(tok[1]) : -1;
+      if (i < 0) return this.err('usage: jog <x|y|z> <1|-1|0> [speed]');
+      const d = parseInt(tok[2], 10) || 0;
+      if (!d) { this.decelStop(i); return this.ok(cmd); }
+      if (!this.canMove()) return;
+      let sp = tok.length >= 4 ? parseFloat(tok[3]) : this.cfg.ax[i].speed;
+      if (!(sp > 0) || sp > this.cfg.ax[i].speed) sp = this.cfg.ax[i].speed;
+      const a = this.ax[i];
+      this.startMove(i, this.clampT(i, a.pos + (d > 0 ? 1e8 : -1e8)), sp, false);
+      a.jogUntil = performance.now() + 400;
+      this.ok(cmd);
+    } else if (cmd === 'stop') {
+      for (let i = 0; i < 3; i++) { if (this.ax[i].home !== H.NONE) { this.hardStop(i); this.ax[i].home = H.NONE; } this.decelStop(i); }
+      this.homeAllStage = 0; this.ok(cmd);
+    } else if (cmd === 'estop') this.estop();
+    else if (cmd === 'unlock') { this.alarm = false; this.ok(cmd); }
+    else if (cmd === 'home') {
+      if (!this.drivers) return this.err('drivers disabled - send en 1');
+      if (!stoppedOrGrip()) return this.err('busy - stop first');
+      if (tok.length === 1 || tok[1] === 'all') this.homeAll();
+      else { const i = ax(tok[1]); if (i < 0) return this.err('usage: home [x|y|z]'); this.alarm = false; this.startHoming(i); }
+      this.ok(cmd);
+    } else if (cmd === 'zero' || cmd === 'setpos') {
+      if (!stoppedOrGrip()) return this.err('busy - stop first');
+      let v = [0, 0, 0], has = [false, false, false];
+      if (cmd === 'zero') {
+        for (let k = 1; k < tok.length; k++) { const i = ax(tok[k]); if (i >= 0) has[i] = true; }
+        if (tok.length === 1) has = [true, true, true];
+      } else {
+        const p = tok.length >= 2 && this.parseAxes(tok, 1);
+        if (!p) return this.err('usage: setpos x <steps>');
+        ({ v, has } = p);
+      }
+      for (let i = 0; i < 3; i++) if (has[i]) { const a = this.ax[i]; a.pos = a.posF = a.tgt = v[i]; a.homed = false; }
+      this.ok(cmd);
+    } else if (cmd === 'en' || cmd === 'e' || cmd === 'd') {
+      const on = cmd[0] === 'e' && !(tok.length >= 2 && tok[1][0] === '0');
+      if (!on) { for (let i = 0; i < 3; i++) { this.hardStop(i); this.ax[i].home = H.NONE; this.ax[i].homed = false; } this.homeAllStage = 0; }
+      this.drivers = on; this.ok(cmd);
+    } else if (cmd === 'grip') {
+      if (tok.length < 2) return this.err('usage: grip <deg>|open|close|off');
+      if (tok[1] === 'open') this.gripTo(this.cfg.g.open);
+      else if (tok[1] === 'close') this.gripTo(this.cfg.g.close);
+      else if (tok[1] === 'off') this.grip.on = false;
+      else this.gripTo(parseInt(tok[1], 10) || 0);
+      this.ok(cmd);
+    } else if (cmd === 'set') {
+      if (tok.length < 4) return this.err('usage: set <x|y|z|g> <key> <value>');
+      const v = parseFloat(tok[3]) || 0;
+      let good = true;
+      if (tok[1][0] === 'g') {
+        if (tok[2] === 'open') this.cfg.g.open = Math.max(0, Math.min(180, Math.trunc(v)));
+        else if (tok[2] === 'close') this.cfg.g.close = Math.max(0, Math.min(180, Math.trunc(v)));
+        else if (tok[2] === 'speed') this.cfg.g.speed = Math.max(0, Math.min(2000, Math.trunc(v)));
+        else good = false;
+      } else {
+        const i = ax(tok[1]), c = i >= 0 ? this.cfg.ax[i] : null, k = tok[2];
+        if (!c) good = false;
+        else if (k === 'speed' && v > 0) c.speed = v;
+        else if (k === 'accel' && v > 0) c.accel = v;
+        else if (k === 'hspeed' && v > 0) c.hspeed = v;
+        else if (k === 'travel' && v >= 0) c.travel = Math.trunc(v);
+        else if (k === 'backoff' && v > 0) c.backoff = Math.trunc(v);
+        else if (k === 'hdir' && (v === 1 || v === -1)) c.hdir = v;
+        else if (k === 'inv') c.inv = v ? 1 : 0;
+        else if (k === 'nc') c.nc = v ? 1 : 0;
+        else if (k === 'home') c.home = v ? 1 : 0;
+        else good = false;
+      }
+      if (!good) return this.err('bad setting - see help');
+      this.printCfg(); this.ok(cmd);
+    } else if (cmd === 'save') { try { localStorage.setItem(SIM_CFG_KEY, JSON.stringify(this.cfg)); } catch (e) { /* ignore */ } this.ok(cmd); }
+    else if (cmd === 'load') { this.loadCfg(); this.printCfg(); this.ok(cmd); }
+    else if (cmd === 'defaults') { this.defaults(); this.printCfg(); this.ok(cmd); }
+    else if (cmd === 'cfg') { this.printCfg(); this.ok(cmd); }
+    else if (cmd === 'status' || cmd === '?') this.statusNow = true;
+    else if (cmd === 'help') {
+      ['--- Chess robot commands (simulator) ---', 'move x 100 y 200 z 0 | rel x -50 | jog x 1 [speed] | stop | ! | unlock',
+        'home [x|y|z] | zero [x y z] | setpos x 1000 | en 1/0 | grip <deg>|open|close|off',
+        'set <x|y|z> speed|accel|hspeed|travel|backoff|hdir|inv|nc|home <v> | set g open|close|speed <v>',
+        'cfg | save | load | defaults | status'].forEach(l => this.out(l));
+      this.ok(cmd);
+    } else this.err('unknown command - type help');
+  }
+
+  tick() {
+    const now = performance.now();
+    const dt = Math.min((now - this.last) / 1000, 0.05);
+    this.last = now;
+    if (!this.ready) return;
+    const n = Math.max(1, Math.ceil(dt / 0.002)), h = dt / n;
+    for (let k = 0; k < n; k++) for (let i = 0; i < 3; i++) this.stepAxis(i, h);
+    for (let i = 0; i < 3; i++) {
+      const a = this.ax[i];
+      if (a.jogUntil && now > a.jogUntil) this.decelStop(i);
+      this.updateHoming(i);
+    }
+    this.updateHomeAll();
+    this.updateGrip(dt);
+    if (this.statusNow || now - this.lastStatus >= (this.busy() ? 50 : 250)) {
+      this.printStatus(); this.lastStatus = now; this.statusNow = false;
+    }
+  }
+}
+
+// =====================================================================
+// Start
+// =====================================================================
+buildAxisCards();
+wire();
+updateGame();
+updateDom();
+requestAnimationFrame(frame);
+window.addEventListener('resize', () => { dirty = true; });
+(async () => {
+  // Served by game_server.py? Then the server owns the board: connect through it.
+  try {
+    const r = await fetch('/api/state', { cache: 'no-store' });
+    serverMode = r.ok && (r.headers.get('content-type') || '').includes('json');
+  } catch (e) { /* opened as a file */ }
+  if (serverMode) {
+    $('#btnConnect').textContent = 'Connect server';
+    $('#btnSim').hidden = true;
+    log('sys', 'Game server found - the board is connected through it.');
+    attachLink(new ServerLink(), 'game server');
+    await loadServerCal();
+    pollGame();
+  } else {
+    log('sys', 'Ready. Connect the Arduino over USB (Chrome/Edge) or press “Simulator” to try everything without hardware.');
+  }
+})();
+</script>
+</body>
+</html>
