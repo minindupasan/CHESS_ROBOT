@@ -17,6 +17,9 @@ from urllib.parse import urlparse, parse_qs
 import cv2
 import numpy as np
 
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
+
 import grid_mask
 from grid_mask import GridMask, save_corners, load_corners
 

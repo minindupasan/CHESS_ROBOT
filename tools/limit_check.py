@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Watch the limit switches live, with no motion. Press each switch by hand.
 
-    python3 limit_check.py [--port /dev/cu.usbserial-XXXX]
+    python3 tools/limit_check.py [--port /dev/cu.usbserial-XXXX]
 
 Opening the port resets the Uno (it boots idle, nothing moves).
 """

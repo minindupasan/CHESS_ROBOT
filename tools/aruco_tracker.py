@@ -9,12 +9,12 @@ corner. That uses the board corners saved by "Find board" (grid_corners.json),
 or finds the board itself with --find-board.
 
 Examples:
-  python3 aruco_tracker.py                          live, camera 0, DICT_4X4_50
-  python3 aruco_tracker.py --camera 1 --ids 0 1     only report markers 0 and 1
-  python3 aruco_tracker.py --board                  also map markers onto the mat
-  python3 aruco_tracker.py --file frame.jpg --save out.jpg
-  python3 aruco_tracker.py --any-dict --file frame.jpg   which dictionary is this?
-  python3 aruco_tracker.py --scale 2                small or far-away markers
+  python3 tools/aruco_tracker.py                          live, camera 0, DICT_4X4_50
+  python3 tools/aruco_tracker.py --camera 1 --ids 0 1     only report markers 0 and 1
+  python3 tools/aruco_tracker.py --board                  also map markers onto the mat
+  python3 tools/aruco_tracker.py --file frame.jpg --save out.jpg
+  python3 tools/aruco_tracker.py --any-dict --file frame.jpg   which dictionary is this?
+  python3 tools/aruco_tracker.py --scale 2                small or far-away markers
 
 Keys in the window: q / Esc quit, s save a snapshot, b find the board again.
 
@@ -34,6 +34,9 @@ import math
 import os
 import sys
 import time
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 import cv2
 import numpy as np

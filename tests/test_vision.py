@@ -12,9 +12,9 @@ blob over the board while it happens. The test checks that:
     the right move ranked first and confident
   * nothing is reported while the hand is in view, even when it holds still
 
-    python test_vision.py            # run the test
-    python test_vision.py --show     # also save annotated frames to ./vision_test_out/
-    python test_vision.py --marks    # near-black dark squares, black pieces found only by
+    python tests/test_vision.py            # run the test
+    python tests/test_vision.py --show     # also save annotated frames to ./vision_test_out/
+    python tests/test_vision.py --marks    # near-black dark squares, black pieces found only by
                                      # a white dot on their top (which leans outward)
 """
 
@@ -25,6 +25,9 @@ import sys
 import chess
 import cv2
 import numpy as np
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 from board_vision import square_to_cell
 from vision_pipeline import VisionPipeline

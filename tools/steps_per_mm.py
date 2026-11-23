@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Measure the motors' steps per mm with the camera and the gripper ArUco markers.
 
-    python3 steps_per_mm.py --server http://localhost:8080            # X and Y
-    python3 steps_per_mm.py --server http://localhost:8080 --axes x --step 1600 --count 6
-    python3 steps_per_mm.py --port /dev/cu.usbserial-XXXX              # straight to the Arduino
+    python3 tools/steps_per_mm.py --server http://localhost:8080            # X and Y
+    python3 tools/steps_per_mm.py --server http://localhost:8080 --axes x --step 1600 --count 6
+    python3 tools/steps_per_mm.py --port /dev/cu.usbserial-XXXX              # straight to the Arduino
 
 From wherever the gripper is now, it steps one axis forward `count` times by `step`
 steps, then back again, and at each stop measures marker 6 (the flat one on the
@@ -24,6 +24,9 @@ import time
 
 import cv2
 import numpy as np
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 import aruco_pose as AP
 import gantry_calibrate as GC

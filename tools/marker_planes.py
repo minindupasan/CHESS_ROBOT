@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """3D picture of the mat plane and the ArUco markers above it, from one camera frame.
 
-    python3 marker_planes.py                       # grab a frame from camera 0
-    python3 marker_planes.py --image frame.png     # or use a saved frame
-    python3 marker_planes.py --calib camera_calib.npz
+    python3 tools/marker_planes.py                       # grab a frame from camera 0
+    python3 tools/marker_planes.py --image frame.png     # or use a saved frame
+    python3 tools/marker_planes.py --calib camera_calib.npz
 
 Draws the mat (z = 0) with the chessboard and capture area, the corner markers
 (IDs 0-3, 43.1 mm) and the gripper markers (IDs 6 flat, 4 vertical, 22.5 mm) at
@@ -16,6 +16,9 @@ import time
 
 import cv2
 import numpy as np
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 import aruco_pose as AP
 import gantry_calibrate as GC

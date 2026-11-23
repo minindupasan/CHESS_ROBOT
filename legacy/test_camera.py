@@ -8,6 +8,9 @@ Opens the USB webcam, measures FPS, and saves:
 import glob
 import time
 import cv2
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
+
 import config
 from board_detector import BoardDetector
 

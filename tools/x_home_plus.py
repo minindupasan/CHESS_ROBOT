@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Switch X homing to the + end (both X motors' + switches) and measure the X travel.
 
-    python3 x_home_plus.py                                 # Arduino on this computer's USB
-    python3 x_home_plus.py --server http://<pi>:8080       # through the game server
+    python3 tools/x_home_plus.py                                 # Arduino on this computer's USB
+    python3 tools/x_home_plus.py --server http://<pi>:8080       # through the game server
 
 Homing at the + end puts X at its full travel (firmware: home position = travel), so
 the travel must be known or every board position would be negative. This script:
@@ -16,6 +16,9 @@ Keep hands clear: X moves the whole length of its rail.
 import argparse
 import queue
 import time
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 from gantry import GantryError, GantryLink
 

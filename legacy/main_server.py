@@ -11,6 +11,9 @@ import time
 import json
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
+
 import config
 from board_detector import BoardDetector
 from occupancy_tracker import OccupancyTracker

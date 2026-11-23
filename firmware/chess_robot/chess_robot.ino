@@ -108,7 +108,7 @@ void loadDefaults() {
     c.maxTravel  = 0;
     c.backoff    = i < 2 ? 60 : 200;    // ~10 mm on X / Y
     c.homeDir    = i == 0 ? 1 : -1;     // X homes at its + switches, Y and Z at their - ones
-                                        // (X then sits at its travel: set it, see x_home_plus.py)
+                                        // (X then sits at its travel: set it, see tools/x_home_plus.py)
     c.invertDir  = 0;
     c.limitNC    = 0;
     c.homeEnable = 1;

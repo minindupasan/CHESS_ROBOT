@@ -302,10 +302,10 @@ millimetres from the mat's corner. That uses the corners saved by **Find board**
 finds the board itself.
 
 ```bash
-python3 aruco_tracker.py --board                  # live window, camera 0, DICT_4X4_50
-python3 aruco_tracker.py --camera 1 --ids 0 1     # only markers 0 and 1
-python3 aruco_tracker.py --file frame.jpg --any-dict   # which dictionary is this marker from?
-python3 aruco_tracker.py --no-window --json       # headless (e.g. on the Pi over SSH), one JSON line per frame
+python3 tools/aruco_tracker.py --board                  # live window, camera 0, DICT_4X4_50
+python3 tools/aruco_tracker.py --camera 1 --ids 0 1     # only markers 0 and 1
+python3 tools/aruco_tracker.py --file frame.jpg --any-dict   # which dictionary is this marker from?
+python3 tools/aruco_tracker.py --no-window --json       # headless (e.g. on the Pi over SSH), one JSON line per frame
 ```
 
 In the window: **q** quits, **s** saves a snapshot, **b** finds the board again.
@@ -357,20 +357,39 @@ CHESS_ROBOT/
 ├── firmware/chess_robot/
 │   └── chess_robot.ino     # Arduino Uno + CNC Shield V3 firmware (steppers, homing, gripper)
 ├── dashboard/
-│   └── index.html          # Control, test, calibration & game dashboard (single file, offline)
+│   └── index.html          # Control, test, calibration, game & 3D twin dashboard (single file)
+├── sim/                    # Simulated robot: world model, Blender renderer, CAD parts, gripper rig
+│
 ├── game_server.py          # Game state machine, camera streams, API, serves the dashboard
 ├── gantry.py               # Serial link to the firmware (+ simulator), owns the port
+├── gantry_calibrate.py     # Camera-guided gantry calibration (real robot or --sim)
 ├── arm_kinematics.py       # Chess move -> gantry waypoints in steps, runs them
+├── twin.py                 # Digital twin: drives the 3D view from the sim or the real robot
 ├── chess_engine.py         # python-chess & Stockfish wrapper
 ├── config.py               # Camera, serial and engine settings
-├── grid_corners.json       # Calibrated camera corner coordinates
+├── board_vision.py         # Finds the mat from its corner markers, square <-> mat cell
 ├── grid_mask.py            # 12x8 perspective warp & cell polygon projection
-├── aruco_tracker.py        # ArUco marker detection, mapped onto mat squares
-├── occupancy_tracker.py    # Per-square frame differencing engine
+├── aruco_pose.py           # Marker pose and camera-model helpers
 ├── piece_tracker.py        # Move detection & change heatmap generator
-├── test_arm_decision.py    # Engine + move planner test (no hardware needed)
-├── requirements.txt        # Python dependency manifest
-└── README.md               # Project documentation
+├── vision_pipeline.py      # Board + piece vision pipeline (board_tracker, piece_detector,
+├── board_tracker.py        #   move_detector, vision_overlay)
+├── piece_detector.py
+├── move_detector.py
+├── vision_overlay.py
+│
+├── tools/                  # One-off scripts, run from the repo root (python3 tools/<name>.py):
+│                           #   aruco_tracker, aruco_preview, camera_calibrate, steps_per_mm,
+│                           #   x_home_plus, limit_check, marker_planes, vision_live,
+│                           #   cam_stream, cam_stream_mask, scan_network, icmp_sweep
+├── tests/                  # test_arm_decision (no hardware), test_vision, test_env, test_hardware
+├── legacy/                 # The old main_server pipeline (board_detector, occupancy_tracker)
+│
+├── grid_corners.json, aruco_intrinsics.json, camera_calib.npz/.yml,
+│   gantry_motor_calibration.json, steps_per_mm.json   # calibration data
+├── calib_frames/, vision_snapshots/                    # camera pictures (not in git)
+├── sim_out/                # Simulator output, rebuilt from sim/ (not in git)
+├── requirements.txt
+└── README.md
 ```
 
 `gantry_calibration.json` is created the first time you save the board calibration.

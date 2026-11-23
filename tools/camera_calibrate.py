@@ -8,10 +8,10 @@ Board: Checkerboard-A4-25mm-8x6.pdf = 9 x 7 squares of 25 mm = 8 x 6 inner corne
 with a ruler and pass the real size with --square if it is not 25.0 mm. Glue it to
 something flat and stiff (cardboard, a clipboard, a tile): a bent board ruins it.
 
-    python3 camera_calibrate.py                         # capture + calibrate, camera 0
-    python3 camera_calibrate.py --camera 1
-    python3 camera_calibrate.py --images calib_frames   # calibrate again from saved frames
-    python3 camera_calibrate.py --fresh                 # start a new set (old frames are moved aside)
+    python3 tools/camera_calibrate.py                         # capture + calibrate, camera 0
+    python3 tools/camera_calibrate.py --camera 1
+    python3 tools/camera_calibrate.py --images calib_frames   # calibrate again from saved frames
+    python3 tools/camera_calibrate.py --fresh                 # start a new set (old frames are moved aside)
 
 While capturing
   Hold the board in front of the camera and keep it still for a moment: a view is
@@ -24,7 +24,7 @@ Keys
   q/Esc  quit (calibrates first if there are new views)
 
 Output
-  camera_calib.npz   K, dist, size, rms   (python3 aruco_preview.py --calib camera_calib.npz)
+  camera_calib.npz   K, dist, size, rms   (python3 tools/aruco_preview.py --calib camera_calib.npz)
   camera_calib.yml   the same for OpenCV's FileStorage (camera_matrix, distortion_coefficients)
   calib_frames/      the views (full resolution PNG), report.txt, undistort_check.jpg
 """

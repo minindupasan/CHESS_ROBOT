@@ -7,11 +7,11 @@ Shows two windows:
 
 You play both sides by hand; the tool keeps its own game and follows it.
 
-    python vision_live.py                    # first camera
-    python vision_live.py --camera 1         # another camera
-    python vision_live.py --file game.avi    # replay a recording
-    python vision_live.py --record game.avi  # also save the raw camera video (for tuning offline)
-    python vision_live.py --auto             # play detected moves without pressing space
+    python tools/vision_live.py                    # first camera
+    python tools/vision_live.py --camera 1         # another camera
+    python tools/vision_live.py --file game.avi    # replay a recording
+    python tools/vision_live.py --record game.avi  # also save the raw camera video (for tuning offline)
+    python tools/vision_live.py --auto             # play detected moves without pressing space
 
 Steps
   1. Point the camera at the mat (whole mat in view), press  f  (find board).
@@ -33,6 +33,9 @@ import time
 import chess
 import cv2
 import numpy as np
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 from vision_pipeline import VisionPipeline
 

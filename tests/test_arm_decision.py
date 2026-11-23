@@ -5,6 +5,9 @@ waypoints in motor steps, using the board calibration in gantry_calibration.json
 """
 
 import chess
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
+
 from chess_engine import ChessGame
 from arm_kinematics import ArmKinematics
 from gantry import GantryLink

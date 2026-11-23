@@ -1540,6 +1540,8 @@ def run_sim(args):
     out = os.path.join(sim_world.ROOT, "sim_out")
     os.makedirs(out, exist_ok=True)
     os.chdir(out)                      # the calibration's files land here, not over the real ones
+    import arm_kinematics              # (this one is an absolute path next to the module)
+    arm_kinematics.CAL_FILE = os.path.join(out, "gantry_calibration.json")
     print(f"SIMULATOR: results go to {out}")
     try:
         run(args, cam=cam, link=link)

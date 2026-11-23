@@ -1,13 +1,13 @@
 """
 Live ArUco preview with detailed annotation (any camera, any picture).
 
-    python3 aruco_preview.py                      # camera 0, DICT_4X4_50
-    python3 aruco_preview.py --camera 1
-    python3 aruco_preview.py --dict 5X5_100       # another marker family
-    python3 aruco_preview.py --size 22            # printed marker side in mm -> full 3D pose
-    python3 aruco_preview.py --size 22 --calib cam.npz   # with a proper camera calibration
-    python3 aruco_preview.py --file shot.jpg      # a picture or video instead of the camera
-    python3 aruco_preview.py --scale 1            # no upscaling (faster; only for markers > ~30 px)
+    python3 tools/aruco_preview.py                      # camera 0, DICT_4X4_50
+    python3 tools/aruco_preview.py --camera 1
+    python3 tools/aruco_preview.py --dict 5X5_100       # another marker family
+    python3 tools/aruco_preview.py --size 22            # printed marker side in mm -> full 3D pose
+    python3 tools/aruco_preview.py --size 22 --calib cam.npz   # with a proper camera calibration
+    python3 tools/aruco_preview.py --file shot.jpg      # a picture or video instead of the camera
+    python3 tools/aruco_preview.py --scale 1            # no upscaling (faster; only for markers > ~30 px)
 
 For every marker it draws:
   * the outline, with corner 0 (the marker's own top-left) as a filled dot
@@ -43,6 +43,9 @@ import json
 
 import cv2
 import numpy as np
+
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))  # repo root
 
 import aruco_pose as AP
 
