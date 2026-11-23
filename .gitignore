@@ -30,3 +30,6 @@ server.log
 *.swo
 .DS_Store
 Thumbs.db
+
+# Simulator output (renders, sim calibration, 3D web export) - rebuilt from sim/
+sim_out/

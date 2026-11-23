@@ -1,0 +1,16 @@
+Camera calibration, 2026-11-23 18:21, picture 2592 x 1520
+views: 26 used, 0 dropped as bad, 26 pictures in total
+reprojection error: 3.699 px RMS (per view: median 3.405, worst 8.980)
+focal length: fx 1534.8 +- 3.6   fy 1537.2 +- 3.7 px
+image centre: cx 1300.7 +- 5.5   cy 768.0 +- 4.6 px   (picture centre 1296, 760)
+field of view: 80.4 x 52.6 deg
+distortion k1 k2 p1 p2 k3: +0.01581 -0.04078 +0.00649 -0.00311 +0.00000
+lens distortion moves the picture corners by 41.8 px
+picture coverage: 100 % of 12 cells have corners
+       26   168    86     5
+       45   389   320    11
+       14    79   100     5
+board tilt: 8 to 52 deg (21 views at 20 deg or more)
+
+NEEDS WORK:
+  - reprojection error over 1 px: blurry views, a bent board, or the wrong --square / pattern

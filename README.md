@@ -85,9 +85,9 @@ the calibration you capture on the dashboard (see [Board calibration](#-board-ca
 ## 🧰 Hardware Requirements
 
 1. **Raspberry Pi 4 Model B** (2GB / 4GB / 8GB) running Ubuntu 24.04 or Raspberry Pi OS.
-2. **Arduino Uno R3 + CNC Shield V3** with 3 × A4988 drivers, connected to the Pi by USB.
-3. **3-axis Cartesian gantry:** 3 × NEMA17 steppers (X/Y belts, Z lead screw), one limit switch per axis.
-4. **Servo gripper** (SG90 / MG996R) on the shield's SpnEn pin.
+2. **Arduino Uno R3 + CNC Shield V3** with 4 × A4988 drivers, connected to the Pi by USB.
+3. **3-axis Cartesian gantry:** 4 × NEMA17 steppers (two on X, one on Y, Z lead screw), limit switches at both ends of X and Y, and at the home end of Z.
+4. **Servo gripper** (SG90 / MG996R / MG995) on the shield's CoolEn pin, with optional open and closed switches. Power the servo from its own 5–6 V supply (≥ 2 A for an MG995), with its GND joined to the shield's GND.
 5. **12–24 V supply** for the steppers, and a separate **5–6 V supply** for the servo (do not power it from the Uno's 5 V pin).
 6. **Standard USB UVC Webcam** (640x480 / 1280x720) mounted directly above the mat – optional.
 7. **$61 \times 40\text{ cm}$ Chess Mat** & standard chess pieces.
@@ -96,16 +96,29 @@ the calibration you capture on the dashboard (see [Board calibration](#-board-ca
 
 | Function | Shield header | Uno pin |
 |---|---|---|
-| X / Y / Z STEP | (driver sockets) | D2 / D3 / D4 |
-| X / Y / Z DIR | (driver sockets) | D5 / D6 / D7 |
+| X axis, motor 1 | **X** socket | STEP D2, DIR D5 |
+| X axis, motor 2 (mirrored) | **Y** socket | STEP D3, DIR D6 |
+| Y axis | **Z** socket | STEP D4, DIR D7 |
+| Z axis | **A** socket (jumpers A.STP → D12, A.DIR → D13) | STEP D12, DIR D13 |
 | Driver enable (LOW = on) | EN | D8 |
-| X limit switch | X- or X+ (either, same pin) | D9 |
-| Y limit switch | Y- or Y+ | D10 |
-| Z limit switch | Z- or Z+ | D11 |
-| Gripper servo signal | **SpnEn** | **D12** |
+| X limit switch, motor 1 side | X- | D9 |
+| X limit switch, motor 2 side | Y- | D10 |
+| X far-end switch, motor 1 side | X+ | D9 (shared with X-) |
+| X far-end switch, motor 2 side | Y+ | D10 (shared with Y-) |
+| Y limit switch, home (−) end | Z- | D11 |
+| Y far-end (+) switch | Z+ | D11 (shared with Z-) |
+| Z limit switch, home (−) end | Abort | A0 |
+| Z far-end (+) switch (optional) | Hold | A1 |
+| Gripper servo signal | **CoolEn** | **A3** |
+| Gripper open switch (optional) | Resume | A2 |
+| Gripper closed switch (optional) | SDA | A4 |
 
 * **Limit switches:** wire between the signal pin and GND. They read as normally-open by default. Normally-closed switches are safer (a broken wire reads as "pressed"); tick *Normally-closed* in Motor settings for those.
 * **Servo:** join the servo supply's GND to the Uno GND. To use another pin, change `SERVO_PIN` in the sketch.
+* **Two X switches per end:** at either end of X, in homing and in normal moves alike, each X motor stops on its own switch and the other keeps going until its switch closes too, which squares the gantry. If one switch is still open after the other motor has run 1600 steps alone (`X_SQUARE_MAX`), X stops (homing fails, or ALARM) instead of twisting the frame. Outside homing, once both switches at an end are pressed every axis stops (ALARM). The X card shows `LIMIT 1` / `LIMIT 2` for the pressed switch.
+* **Gripper switches:** normally-open, COM to GND. When the servo is opening and the open switch closes, or closing and the closed switch closes, the firmware stops the servo at that angle so it doesn't stall against the jaws. Moving away from a pressed switch is always allowed. The status line reports them as a 16th field (open = 1, closed = 2).
+* **Far-end switches:** the Z switches are on two separate pins (Abort = − end, Hold = + end), so the firmware always knows which one is pressed. For X and Y, the shield wires each + header to the same pin as its − header, so the X+, Y+ and Z+ header switches need no extra pins. The firmware works out which end a switch is at from the direction the axis was moving when it closed, then only blocks motion *into* that switch, so you can always jog away. Because those switches share a pin they must be normally-open (wired in parallel). The axis card shows `LIMIT −`, `LIMIT +`, or (X and Y) `LIMIT ?` when a switch is pressed while the axis is standing still and not homed (the end can't be known then).
+* **Dual X motors:** both get the same step pulse in one port write, so they never drift apart. The Y-socket motor turns the opposite way (`X2_MIRRORED` in the sketch) because the two motors face each other. If they fight each other, set it to `false` or flip that motor's connector.
 * **Microstepping jumpers:** with all three fitted, the drivers run at 1/16 step. Set the A4988 current with the trim pot before running fast.
 
 ---
@@ -173,6 +186,7 @@ python3 game_server.py
 | `--sim` | No Arduino: use the built-in robot simulator |
 | `--camera N` | Camera index (default: the first one that works) |
 | `--no-camera` | No camera: you type the moves you play |
+| `--camera-file F` | Replay a picture or video instead of a camera (testing) |
 
 Try everything without any hardware:
 
@@ -201,6 +215,7 @@ bench-testing the mechanics.)
 | Panel | What it does |
 |---|---|
 | Axis cards | Live position (mm or steps), target, speed, limit LED, homed badge, homing drift. Hold-to-jog, single steps, go-to, home, zero. |
+| Limit switches | Top view of the frame with all 7 switches where they sit. A pressed switch lights amber, the one that caused a limit alarm pulses red. The list gives each switch's header and pin, ticks it off once seen pressed (handy for checking wiring by hand), and logs the last few presses. |
 | Workspace | Top view of the board with the live pieces (from the game's FEN), capture slots, last move, trail, target and gripper. Click a square to move there. The Z gauge sits beside it. |
 | **Game** | Phase, whose turn, status, robot progress bar. Capture baseline (or Start game) / I moved / Resume robot / Done by hand / New game. Detected candidate moves, a box to type a move, move list, the robot's step-by-step plan, FEN, and the camera view with grid-corner adjustment. |
 | Gripper | Slider, Open/Close, Release. Calibrate the open and close angles and the speed. |
@@ -210,7 +225,20 @@ bench-testing the mechanics.)
 | Console | Raw serial with history (status lines hidden by default). |
 | Motor settings | Speed, accel, homing, travel, direction invert, switch type. Write, then **Save to EEPROM**. |
 
-Keyboard: arrows jog X/Y, PgUp/PgDn jog Z, `O`/`C` open/close the gripper, Space stops, **Esc is E-stop**.
+Keyboard (hold a key to jog, release to stop):
+
+| Keys | Action |
+|---|---|
+| `A` / `D` (or ← / →) | Jog X − / + |
+| `S` / `W` (or ↓ / ↑) | Jog Y − / + |
+| `Q` / `E` (or PgDn / PgUp) | Jog Z − / + |
+| Hold `Shift` while jogging | Full speed |
+| `1` … `9`, `0` | Jog speed 10 % … 90 %, 100 % |
+| `G` | Toggle the gripper (`O` open, `C` close) |
+| Space | Stop |
+| **Esc** | **E-stop** |
+
+Keys are ignored while you type in a text box, and Cmd/Ctrl shortcuts (copy, reload) pass through untouched.
 
 While the robot is playing a move, manual controls are locked and the banner
 shows the step it is on. **Stop** and **E-stop** always work.
@@ -246,11 +274,49 @@ Tick *Files (a–h) run along Y* when files a…h run along the Y axis. On this 
 top to bottom, so it depends on how your gantry is mounted. The calibration is saved
 on the server in `gantry_calibration.json`, and the robot uses it for every move.
 
-### 🎯 Camera grid corners
+### 🎯 Camera: board detection and piece tracking
 
-If the green grid overlay does not line up with the squares on the mat, open
-**Camera & grid corners** in the Game card, pick a step size (1, 2, 5 or 20 px) and nudge each
-corner with the arrows. The corners are saved to `grid_corners.json`.
+Start the server with your USB camera (on a Mac, `--camera 0` or `--camera 1`; the other one is
+usually the built-in FaceTime camera). Mount it straight above the mat so the whole 12 × 8 grid is
+in the picture, then open **Camera, board & pieces** in the Game card:
+
+1. **Find board** finds the board's dark squares, fits the grid through them (pieces on the board
+   are fine), finds the capture area by the plain paper beside the board, and lines the green grid
+   overlay up with the mat. It says so when part of the mat is out of view.
+2. **a1** goes on a dark corner automatically. If White sits on the other side, press **Flip sides**.
+3. **Piece tracking** learns what empty squares look like when you press **Capture baseline**
+   (or **Calibrate pieces**) with the pieces where the game expects them. From then on the piece map
+   shows every square with a piece on it, and marks in red a piece that is missing or one the game
+   doesn't expect. The same marks are drawn on the camera overlay.
+
+If the overlay is still a little off, nudge each corner with the arrows (1, 2, 5 or 20 px steps).
+The corners and the a1 corner are saved to `grid_corners.json`. Re-run **Find board** whenever the
+camera moves. `python3 board_vision.py picture.jpg` runs the board finder on a saved picture, and
+`--camera-file picture.jpg` makes the server replay a picture instead of a camera.
+
+### 🏷️ ArUco markers (gripper tracking)
+
+`aruco_tracker.py` finds ArUco markers and reports their ID, centre, rotation and size. With
+`--board` it also tells you which square or capture slot each marker is over, and where it is in
+millimetres from the mat's corner. That uses the corners saved by **Find board**, or `--find-board`
+finds the board itself.
+
+```bash
+python3 aruco_tracker.py --board                  # live window, camera 0, DICT_4X4_50
+python3 aruco_tracker.py --camera 1 --ids 0 1     # only markers 0 and 1
+python3 aruco_tracker.py --file frame.jpg --any-dict   # which dictionary is this marker from?
+python3 aruco_tracker.py --no-window --json       # headless (e.g. on the Pi over SSH), one JSON line per frame
+```
+
+In the window: **q** quits, **s** saves a snapshot, **b** finds the board again.
+
+- **Size:** the USB camera only gives 640 × 480, so a 4×4 marker needs a black square of about
+  50 mm (one chess square) to be read reliably. `--scale 2` helps a little with smaller ones.
+- **White margin:** leave a white border at least one pattern cell wide around the black square.
+  A marker stuck straight onto dark plastic isn't found.
+- **Placement:** stick the marker flat on top of the gripper, facing the camera.
+- **Parallax:** the square shown for a marker assumes it lies flat on the mat. A marker on top of
+  the gripper sits higher, so its square can be slightly off near the edges of the picture.
 
 ---
 
@@ -299,6 +365,7 @@ CHESS_ROBOT/
 ├── config.py               # Camera, serial and engine settings
 ├── grid_corners.json       # Calibrated camera corner coordinates
 ├── grid_mask.py            # 12x8 perspective warp & cell polygon projection
+├── aruco_tracker.py        # ArUco marker detection, mapped onto mat squares
 ├── occupancy_tracker.py    # Per-square frame differencing engine
 ├── piece_tracker.py        # Move detection & change heatmap generator
 ├── test_arm_decision.py    # Engine + move planner test (no hardware needed)
@@ -367,7 +434,7 @@ The board replies with:
 @C X speed accel hspeed travel backoff hdir inv nc home
 @C G open close speed
 @HOME X ok <drift|->  /  @HOME X fail <reason>  /  @HOME ALL ok
-@ALARM limit X  /  @ALARM estop
+@ALARM limit X-  /  @ALARM limit X+  /  @ALARM estop
 ```
 
 A robot move is one command at a time: send it, wait for `@OK`, then wait for an

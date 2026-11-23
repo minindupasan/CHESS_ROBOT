@@ -1,0 +1,18 @@
+%YAML:1.0
+---
+image_width: 2592
+image_height: 1520
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 1534.8381312725967, 0., 1300.7262471422309, 0.,
+       1537.1754994516259, 768.02222121704699, 0., 0., 1. ]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0.015805313132941191, -0.040784801709913283,
+       0.0064885254655317774, -0.0031149445749319373, 0. ]
+rms: 3.6987044574370214
+board: "8x6 inner corners, 25.0 mm squares"

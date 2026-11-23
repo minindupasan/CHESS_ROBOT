@@ -1,0 +1,525 @@
+{
+ "_about": "Simulated robot. Lengths in mm, positions in motor steps. 'truth' is what the simulated machine really is; calibration runs try to measure it. Mat frame: origin at the 12 x 8 grid's corner 0, x along the 12 columns, y along the 8 rows (down in the picture), h = height above the mat.",
+ "camera": {
+  "calib": "camera_calib.npz",
+  "size": [
+   2592,
+   1520
+  ],
+  "_pose": "OpenCV pose of the mat (x, y, z = -h) in the camera, fitted to vision_snapshots/new_frame.png from the four corner markers",
+  "rvec": [
+   -0.7910844574047775,
+   0.07029346366527715,
+   -2.88137862411361
+  ],
+  "tvec": [
+   255.7247393230615,
+   190.28431122640143,
+   661.9814235487657
+  ],
+  "noise": 2.5,
+  "blur": 0.8
+ },
+ "mat": {
+  "cell": 50.0,
+  "cols": 12,
+  "rows": 8,
+  "board_cols": 8,
+  "rotation": 0,
+  "paper": [
+   -55,
+   -55,
+   655,
+   455
+  ],
+  "table": [
+   -260,
+   -230,
+   1010,
+   640
+  ],
+  "corner_markers": {
+   "size": 43.1,
+   "dict": "DICT_4X4_50",
+   "_ids": "id: [centre x, centre y, angle of the corner 0 -> 1 edge, deg]",
+   "ids": {
+    "2": [
+     -25,
+     -25,
+     -90
+    ],
+    "0": [
+     625,
+     -25,
+     0
+    ],
+    "3": [
+     625,
+     425,
+     -90
+    ],
+    "1": [
+     -25,
+     425,
+     0
+    ]
+   }
+  }
+ },
+ "truth": {
+  "spm": [
+   6.0,
+   5.94
+  ],
+  "z_spm": 100.0,
+  "x_dir_deg": 0.25,
+  "y_dir_deg": 90.3,
+  "a1_steps": [
+   782,
+   2211
+  ],
+  "backlash_mm": [
+   0.05,
+   0.18
+  ],
+  "x_switch": 4306,
+  "y_minus_switch": 0,
+  "y_plus_switch": 2420,
+  "z_switch": 0,
+  "z_low_end": 13400,
+  "finger_h_at_z0": 134.0,
+  "z_plus_switch": 13900,
+  "z_bottom_clearance": 10.0,
+  "_z_bottom_clearance": "mm between the jaw tips and the mat with the Z slide on the bottom (Z- mount) switch; sets the Z+ switch place and how far the lead screw, rods and Z- limit mount reach down"
+ },
+ "firmware": {
+  "_about": "Axis settings the simulated Uno boots with (as on the real one: X homes at its + end, Y and Z at -).",
+  "X": {
+   "speed": 1500,
+   "accel": 3000,
+   "hspeed": 600,
+   "travel": 4306,
+   "backoff": 60,
+   "hdir": 1
+  },
+  "Y": {
+   "speed": 1500,
+   "accel": 3000,
+   "hspeed": 600,
+   "travel": 0,
+   "backoff": 60,
+   "hdir": -1
+  },
+  "Z": {
+   "speed": 3000,
+   "accel": 6000,
+   "hspeed": 1500,
+   "travel": 0,
+   "backoff": 200,
+   "hdir": -1
+  }
+ },
+ "model": {
+  "parts": "robot_parts.npz",
+  "_axes": "CAD X = machine X (along the 8 mm shafts, the frame's length) = mat +x; CAD Y = machine Y (along the 20x20 bridge profile) = mat -y; CAD Z = up.",
+  "finger_cad": [
+   714.2,
+   -192.4,
+   -467.6
+  ],
+  "_pose": "X position (steps) the CAD file has the bridge at. Y and Z of the CAD pose follow from the frame (the bridge must sit on the rails).",
+  "groups": {
+   "zslide": [
+    "Component44",
+    "T8 nut",
+    "LMK8UU",
+    "Gripper v1",
+    "Gripper Extender",
+    "Servo"
+   ],
+   "carriage": [
+    "V-Slot Gantry Kit",
+    "Z motor",
+    "Z Motor Mount",
+    "SHF8",
+    "D20L25",
+    "LEAD SCREW",
+    "Component42",
+    "Component43",
+    "Xtreme Solid V Wheel",
+    "Precision Shim",
+    "Ball Bearing",
+    "Aluminum Spacer",
+    "Nylon Insert",
+    "Low Profile Screw",
+    "KW-1-2",
+    "Z- limit mount",
+    "Z+ limit mount"
+   ],
+   "bridge": [
+    "SCS8UU",
+    "20x20_profile",
+    "17HS4401S",
+    "Component4",
+    "Component8",
+    "Component12",
+    "GT2 20T5B",
+    "X2 Linear Block Mount",
+    "GT2_20T_kladka_dz v010",
+    "M4 T slot nut"
+   ]
+  },
+  "colors": [
+   [
+    "Servo",
+    [
+     0.05,
+     0.05,
+     0.06
+    ]
+   ],
+   [
+    "Gripper v1",
+    [
+     0.92,
+     0.33,
+     0.14
+    ]
+   ],
+   [
+    "Motor Mount",
+    [
+     0.12,
+     0.12,
+     0.13
+    ]
+   ],
+   [
+    "Pulley Mount",
+    [
+     0.12,
+     0.12,
+     0.13
+    ]
+   ],
+   [
+    "limit mount",
+    [
+     0.12,
+     0.12,
+     0.13
+    ]
+   ],
+   [
+    "Component4",
+    [
+     0.16,
+     0.45,
+     0.22
+    ]
+   ],
+   [
+    "Component8",
+    [
+     0.16,
+     0.45,
+     0.22
+    ]
+   ],
+   [
+    "Component12",
+    [
+     0.16,
+     0.45,
+     0.22
+    ]
+   ],
+   [
+    "Component44",
+    [
+     0.1,
+     0.1,
+     0.1
+    ]
+   ],
+   [
+    "Gripper Extender",
+    [
+     0.1,
+     0.1,
+     0.1
+    ]
+   ],
+   [
+    "Enclosure",
+    [
+     0.12,
+     0.12,
+     0.13
+    ]
+   ],
+   [
+    "Linear Block Mount",
+    [
+     0.12,
+     0.12,
+     0.13
+    ]
+   ],
+   [
+    "Motor",
+    [
+     0.1,
+     0.1,
+     0.11
+    ]
+   ],
+   [
+    "motor",
+    [
+     0.1,
+     0.1,
+     0.11
+    ]
+   ],
+   [
+    "arduino",
+    [
+     0.1,
+     0.32,
+     0.62
+    ]
+   ],
+   [
+    "Raspberry",
+    [
+     0.12,
+     0.45,
+     0.2
+    ]
+   ],
+   [
+    "Frame",
+    [
+     0.74,
+     0.75,
+     0.77
+    ]
+   ],
+   [
+    "profile",
+    [
+     0.74,
+     0.75,
+     0.77
+    ]
+   ],
+   [
+    "shaft",
+    [
+     0.8,
+     0.8,
+     0.82
+    ]
+   ],
+   [
+    "Component42",
+    [
+     0.8,
+     0.8,
+     0.82
+    ]
+   ],
+   [
+    "Component43",
+    [
+     0.8,
+     0.8,
+     0.82
+    ]
+   ],
+   [
+    "SCS8UU",
+    [
+     0.7,
+     0.71,
+     0.73
+    ]
+   ],
+   [
+    "SK8",
+    [
+     0.7,
+     0.71,
+     0.73
+    ]
+   ],
+   [
+    "SHF8",
+    [
+     0.7,
+     0.71,
+     0.73
+    ]
+   ],
+   [
+    "V-Slot",
+    [
+     0.15,
+     0.15,
+     0.16
+    ]
+   ],
+   [
+    "",
+    [
+     0.55,
+     0.55,
+     0.57
+    ]
+   ]
+  ],
+  "remove": [
+   "Raspberry Pi",
+   "arduino",
+   "Enclosure Base Mount",
+   "Frame",
+   "X2 Linear Block Mount001"
+  ],
+  "frame": {
+   "_about": "The real frame: a rectangle of profiles standing on the table, centred over the mat (from the leg brackets in the photos). The CAD's own Frame body is dropped and drawn from this instead; the parts on it are re-anchored to its ends.",
+   "size": [
+    1000,
+    700,
+    600
+   ],
+   "centre": [
+    300,
+    205
+   ],
+   "profile": 20,
+   "color": [
+    0.74,
+    0.75,
+    0.77
+   ],
+   "cad_bbox": [
+    489.04,
+    -314.37,
+    -263.25,
+    789.04,
+    -74.27,
+    21.8
+   ]
+  },
+  "cad_pose_x": 654,
+  "_stretch_z": "Carriage parts below split (CAD z) are moved down by 'by' (Z rods and lead screw stretch): the real Z column is longer than the CAD one.",
+  "stretch_z": {
+   "split": -150,
+   "by": -130
+  },
+  "_finger_cad": "Jaw centre in the CAD (midway between the two finger tips, at their bottom): the point that must land on a square's centre. The markers' offsets are measured from it.",
+  "gripper": {
+   "_about": "The real printed gripper (gripper_real.stl, from Downloads/Gripper.stl) replaces the CAD 'Gripper v1' linkage; rotation / translation put it on the CAD one (fitted on the gears, 1.3 mm median). The CAD servo block (servo_box, CAD frame) is kept as the servo body.",
+   "stl": "gripper_real.stl",
+   "rotation": [
+    [
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "translation": [
+    680.661,
+    -209.432,
+    -428.666
+   ],
+   "servo_box": [
+    661.3,
+    -207.6,
+    -379.6,
+    698.5,
+    -165.7,
+    -360.7
+   ],
+   "servo_move": [
+    7.1,
+    -2.03,
+    0.0
+   ],
+   "_mount": "gripper's two M3 top holes (18 mm apart) centred on the extender's bottom flange holes; servo_move and finger_cad moved with it"
+  },
+  "moves": [
+   {
+    "prefix": "Component44",
+    "rotate_z": 180,
+    "about": [
+     688.79,
+     -192.61
+    ],
+    "_why": "Z-slide plate turned 180 deg about the lead screw so its tab sits over the gripper extender"
+   },
+   {
+    "prefix": "Gripper Extender",
+    "translate": [
+     1.92,
+     -2.65,
+     0
+    ],
+    "_why": "extender centred on the plate tab's two screw holes (its top flange against the plate)"
+   }
+  ]
+ },
+ "markers": {
+  "_about": "Gripper ArUco stickers centred on the servo body: ID 4 on its back (facing the camera, -x), ID 6 on its top. offset = marker centre minus the jaw centre (mat x, y, h mm); x_axis = corner 0 -> 1, y_axis = corner 3 -> 0, as mat (x, y, h) directions.",
+  "size": 22.5,
+  "list": [
+   {
+    "id": 6,
+    "offset": [
+     -27.2,
+     -3.67,
+     106.6
+    ],
+    "x_axis": [
+     1,
+     0,
+     0
+    ],
+    "y_axis": [
+     0,
+     -1,
+     0
+    ]
+   },
+   {
+    "id": 4,
+    "offset": [
+     -45.6,
+     -3.72,
+     97.4
+    ],
+    "x_axis": [
+     0,
+     0,
+     -1
+    ],
+    "y_axis": [
+     0,
+     1,
+     0
+    ]
+   }
+  ]
+ }
+}

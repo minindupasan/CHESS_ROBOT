@@ -84,10 +84,8 @@ class PieceTracker:
             from_sq = move.from_square
             to_sq = move.to_square
 
-            from_col = chess.square_rank(from_sq)
-            from_row = chess.square_file(from_sq)
-            to_col = chess.square_rank(to_sq)
-            to_row = chess.square_file(to_sq)
+            from_col, from_row = self.grid.square_cell(from_sq)
+            to_col, to_row = self.grid.square_cell(to_sq)
 
             score = scores[from_row, from_col] + scores[to_row, to_col]
 
@@ -120,8 +118,7 @@ class PieceTracker:
                 y1, y2 = row * CELL_PX, (row + 1) * CELL_PX
                 x1, x2 = col * CELL_PX, (col + 1) * CELL_PX
                 cv2.rectangle(heatmap, (x1, y1), (x2, y2), colour, -1)
-                # Label (row 0..7 = file a..h, col 0..7 = rank 1..8)
-                name = "abcdefgh"[row] + str(col + 1)
+                name = self.grid.square_name(col, row)
                 cv2.putText(heatmap, f"{name} {scores[row,col]:.0f}",
                             (x1 + 8, y1 + CELL_PX // 2),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.35, (255, 255, 255), 1)

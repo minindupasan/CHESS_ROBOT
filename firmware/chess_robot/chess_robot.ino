@@ -1,7 +1,20 @@
 /*
   Intelligent Chess Board - Robot Controller Firmware
-  Hardware: Arduino Uno + CNC Shield V3 + 3x A4988 + 3x NEMA17
-            + servo gripper + one limit switch per axis
+  Hardware: Arduino Uno + CNC Shield V3 + 4x A4988 + 4x NEMA17
+            + servo gripper + limit switches
+
+  Driver sockets: X axis = two motors on the X and Y sockets (stepped
+  together on the same pulse, Y-socket motor mirrored), Y axis = Z socket,
+  Z axis = A socket (jumpers A.STP -> D12, A.DIR -> D13).
+  Limit switches: X motor 1 -> X- header, X motor 2 -> Y- header (at either
+  end of X, each X motor stops on its own switch and the other carries on
+  until its switch closes too, which squares the gantry),
+  Y axis -> Z- header at the - end, Z+ header at the + end,
+  Z axis -> Abort header (A0) at the - end, Hold header (A1) at the + end.
+  X far-end switches go on the + headers (X motor 1 -> X+, X motor 2 -> Y+).
+  The shield wires each + header to the same pin as its - header, so the
+  firmware tells the ends apart by which way the axis was moving when the
+  switch closed. Use normally-open switches (they are wired in parallel).
 
   Works with dashboard/index.html (Chrome/Edge, Web Serial) or any
   serial terminal at 115200 baud, line ending "Newline". Type "help".
@@ -10,17 +23,24 @@
   and all three can move at once while serial commands keep working.
 
   Positions are in steps. Unit conversion (mm, chess squares) is done
-  by the dashboard, so the firmware never needs to know your mechanics.
+  by the host. The host's board calibration is stored here too ("cal"),
+  so it travels with the machine, but the firmware never uses it itself.
 
   Protocol (every machine-readable line starts with '@'):
     @BOOT <name> <version>
-    @S <state> <x> <y> <z> <tx> <ty> <tz> <vx> <vy> <vz> <limits> <homed> <grip> <gripOn> <enabled>
+    @S <state> <x> <y> <z> <tx> <ty> <tz> <vx> <vy> <vz> <limits> <homed> <grip> <gripOn> <enabled> <gripSw>
        state = IDLE | RUN | HOME | ALARM, limits/homed are bitmasks (X=1, Y=2, Z=4)
+       limits also has X motor 1 switch = 8, X motor 2 switch = 16,
+       switch at the - end = 32 << axis, at the + end = 256 << axis (neither = not known yet)
+       gripSw = gripper switches: open = 1, closed = 2
     @C <X|Y|Z> <speed> <accel> <hspeed> <travel> <backoff> <hdir> <inv> <nc> <home>
     @C G <open> <close> <speed>
+    @CAL <key> <values..>  board calibration in steps (after "cal" and at boot),
+                           ends with "@CAL ok" or "@CAL none"; keys: a1 h8 file rank
+                           along ztravel zpick park spm
     @OK <command>        command accepted
     @ERR <message>       command rejected
-    @ALARM <reason>      motion stopped, send "unlock" or "home"
+    @ALARM <reason>      motion stopped, send "unlock" or "home" (limit X- / limit X+ ...)
     @HOME <axis> ok <drift|->   drift = steps the switch moved since the last homing
     @HOME <axis> fail <reason>
     @HOME ALL ok
@@ -31,11 +51,18 @@
 #include <EEPROM.h>
 
 // ---------- CNC Shield V3 pins ----------
-const uint8_t STEP_PIN[3]  = {2, 3, 4};    // X, Y, Z
-const uint8_t DIR_PIN[3]   = {5, 6, 7};
-const uint8_t LIMIT_PIN[3] = {9, 10, 11};  // X-/X+, Y-/Y+, Z-/Z+ endstop headers
+const uint8_t STEP_PIN[3]  = {2, 4, 12};   // X (X socket), Y (Z socket), Z (A socket)
+const uint8_t DIR_PIN[3]   = {5, 7, 13};
+const uint8_t X2_STEP_PIN  = 3;            // second X motor, Y socket
+const uint8_t X2_DIR_PIN   = 6;
+const bool    X2_MIRRORED  = true;         // the two X motors face each other: spin the second one the other way
+const uint8_t LIMIT_PIN[3] = {9, 11, A0};  // X motor 1 (X-/X+ headers), Y (Z-/Z+ headers), Z - end (Abort header)
+const uint8_t X2_LIMIT_PIN = 10;           // X motor 2 (Y-/Y+ headers)
+const uint8_t Z_FAR_LIMIT_PIN = A1;        // Z + end (Hold header)
+const long    X_SQUARE_MAX = 80;           // steps one X motor may run on alone while squaring (~13 mm at 6.25 steps/mm)
 const uint8_t EN_PIN       = 8;            // LOW = drivers enabled
-const uint8_t SERVO_PIN    = 12;           // "SpnEn" header (signal only - power the servo from 5 V)
+const uint8_t SERVO_PIN    = A3;           // "CoolEn" header (signal only - power the servo from 5 V)
+const uint8_t GRIP_SW_PIN[2] = {A2, A4};   // gripper open switch (Resume header), closed switch (SDA)
 const char    AXIS_CHAR[3] = {'X', 'Y', 'Z'};
 
 const float START_SPEED            = 100;   // steps/s, speed of the first step of a move
@@ -43,7 +70,8 @@ const unsigned long JOG_TIMEOUT_MS = 400;   // a jog stops unless it is refreshe
 const unsigned long STATUS_MOVING_MS = 50;
 const unsigned long STATUS_IDLE_MS   = 250;
 const long FAR = 100000000L;                // "endless" jog distance when not homed
-const uint8_t DEBOUNCE_READS = 4;           // consecutive reads before a switch counts as pressed
+const unsigned long DEBOUNCE_US = 1500;     // a switch must read pressed this long, unbroken, to count
+                                            // (filters motor noise and contact bounce on release)
 
 // ---------- Settings (saved to EEPROM with "save") ----------
 struct AxisCfg {
@@ -75,10 +103,12 @@ void loadDefaults() {
     AxisCfg &c = cfg.ax[i];
     c.maxSpeed   = 1000;
     c.accel      = 2000;
-    c.homeSpeed  = 500;
+    // X / Y: full-step drivers on 16-tooth GT2 pulleys = 6.25 steps/mm. Z keeps its own.
+    c.homeSpeed  = i == 0 ? 350 : 500;  // seek 56 mm/s on X, 80 mm/s on Y; slow approach a fifth of that
     c.maxTravel  = 0;
-    c.backoff    = 200;
-    c.homeDir    = -1;
+    c.backoff    = i < 2 ? 60 : 200;    // ~10 mm on X / Y
+    c.homeDir    = i == 0 ? 1 : -1;     // X homes at its + switches, Y and Z at their - ones
+                                        // (X then sits at its travel: set it, see x_home_plus.py)
     c.invertDir  = 0;
     c.limitNC    = 0;
     c.homeEnable = 1;
@@ -108,7 +138,11 @@ struct Axis {
   unsigned long lastStepUs;
   unsigned long intervalUs;
   bool limit;               // debounced switch state
-  uint8_t limitCount;
+  unsigned long limitSince;  // micros() the switch first read pressed, 0 = not pressed
+  int8_t limEnd;            // end the pressed switch is at: -1, +1, 0 = not known
+  long awaySteps;
+  uint8_t backTries;        // homing back-off attempts off a pressed switch           // steps taken with a switch pressed that should be falling behind
+  bool limitRose;           // a switch closed while this axis was moving (it ran into it)
   bool homed;
   HomeState home;
   bool hitSwitch;           // homing seek reached the switch
@@ -118,6 +152,17 @@ struct Axis {
 };
 
 Axis ax[3];
+bool xLim[2];               // debounced X motor 1 / motor 2 switches (ax[0].limit = either)
+unsigned long xLimSince[2];
+unsigned long zFarSince;
+bool zLim[2];               // debounced Z - (Abort, A0) / Z + (Hold, A1) switches
+// Which Z pin the home switch is on: learned when Z homing runs into it, so the
+// headers do not have to match the labels. Kept in the last EEPROM byte.
+const int ZPIN_ADDR = E2END;
+uint8_t zHomePin = 0;       // 0 = A0, 1 = A1
+bool zHomeKnown = false;    // learned (or saved) rather than assumed
+int8_t zRosePin = -1;       // pin that closed last
+long xSkew = 0;             // steps one X motor has run on alone while squaring (both switches clear = 0)
 bool driversOn = false;
 bool alarm = false;
 uint8_t homeAllStage = 0;   // 0 = off, 1 = homing Z, 2 = homing X and Y
@@ -127,6 +172,8 @@ bool gripAttached = false;
 float gripPos = 90;
 int gripTarget = 90;
 unsigned long lastGripMs = 0;
+bool gripSw[2];             // debounced gripper switches: [0] open, [1] closed
+unsigned long gripSwSince[2];
 
 unsigned long lastStatusMs = 0;
 bool statusNow = false;
@@ -150,6 +197,14 @@ bool homingActive() {
 
 bool gripMoving() { return gripAttached && gripPos != gripTarget; }  // updateGrip snaps exactly onto the target
 
+// The gripper is heading into a switch that is already pressed: opening onto
+// the open switch, or closing onto the closed one. Moving away is always allowed.
+bool gripBlocked() {
+  if (!gripMoving()) return false;
+  bool closing = (gripTarget > gripPos) == (cfg.gripClose > cfg.gripOpen);
+  return gripSw[closing ? 1 : 0];
+}
+
 bool busy() {
   for (uint8_t i = 0; i < 3; i++) if (ax[i].dir != 0) return true;
   return homingActive() || gripMoving();
@@ -160,7 +215,9 @@ void err(const __FlashStringHelper *msg) { Serial.print(F("@ERR ")); Serial.prin
 
 // ---------- Motion ----------
 void setDirPin(uint8_t i, int8_t d) {
-  digitalWrite(DIR_PIN[i], ((d > 0) != (bool)cfg.ax[i].invertDir) ? HIGH : LOW);
+  bool fwd = (d > 0) != (bool)cfg.ax[i].invertDir;
+  digitalWrite(DIR_PIN[i], fwd ? HIGH : LOW);
+  if (i == 0) digitalWrite(X2_DIR_PIN, (fwd != X2_MIRRORED) ? HIGH : LOW);
 }
 
 void hardStop(uint8_t i) {
@@ -170,6 +227,8 @@ void hardStop(uint8_t i) {
   a.target = a.pos;
   a.hasPending = false;
   a.jogUntil = 0;
+  a.limitRose = false;
+  a.awaySteps = 0;
 }
 
 long stopDistance(uint8_t i) {
@@ -231,7 +290,8 @@ void limitAlarm(uint8_t i) {
   homeAllStage = 0;
   alarm = true;
   Serial.print(F("@ALARM limit "));
-  Serial.println(AXIS_CHAR[i]);
+  Serial.print(AXIS_CHAR[i]);
+  Serial.println(ax[i].limEnd > 0 ? '+' : '-');
   statusNow = true;
 }
 
@@ -247,6 +307,8 @@ void emergencyStop() {
   statusNow = true;
 }
 
+void homeFail(uint8_t i, const __FlashStringHelper *why);
+
 // Takes at most one step if it is due, then works out when the next one is.
 void runAxis(uint8_t i) {
   Axis &a = ax[i];
@@ -254,8 +316,43 @@ void runAxis(uint8_t i) {
   unsigned long now = micros();
   if (now - a.lastStepUs < a.intervalUs) return;
 
-  if (a.limit && a.dir == cfg.ax[i].homeDir) {
-    if (a.home == H_SEEK || a.home == H_SLOW) {
+  // Seeking the home switch: stop on it. Otherwise never drive further into a
+  // pressed switch; driving away from one is fine. X squares itself at either
+  // end, homing or not: each X motor stops on its own switch and the other one
+  // carries on until its switch closes too. Only then has the axis arrived.
+  bool seeking = (a.home == H_SEEK || a.home == H_SLOW) && a.dir == cfg.ax[i].homeDir;
+  bool ahead = a.limit && a.limEnd == a.dir;   // pressed switch is at the end we are heading for
+  // A switch that closed while moving was run into, whichever end it is thought to
+  // be at: moving away never closes a switch. Z has a pin per end, so a mismatch
+  // (switch on the other header, or the motor turning the other way) shows up here;
+  // without this check the axis would drive on into the switch.
+  if (a.limitRose) {
+    a.limitRose = false;
+    if (!ahead && seeking && i == 2 && zRosePin >= 0) {
+      // Homing ran into a switch: that one is the home switch, whatever header it is on.
+      if (zHomePin != (uint8_t)zRosePin || !zHomeKnown) {
+        zHomePin = zRosePin;
+        zHomeKnown = true;
+        EEPROM.update(ZPIN_ADDR, zHomePin);
+        Serial.print(F("@INFO Z home switch is on "));
+        Serial.println(zHomePin ? F("A1 (Hold)") : F("A0 (Abort)"));
+      }
+      a.limEnd = a.dir;
+      ahead = true;
+    }
+    if (!ahead) {
+      if (a.home != H_NONE) {
+        hardStop(i);
+        homeFail(i, F("a switch closed at the other end: swap the Abort (-) / Hold (+) headers, or flip hdir / inv"));
+      } else {
+        limitAlarm(i);
+      }
+      return;
+    }
+  }
+  bool sq1 = i == 0 && ahead && xLim[0], sq2 = i == 0 && ahead && xLim[1];
+  if (i == 0 ? (sq1 && sq2) : ahead) {
+    if (seeking) {
       a.hitSwitch = true;
       hardStop(i);
     } else {
@@ -264,11 +361,45 @@ void runAxis(uint8_t i) {
     return;
   }
 
-  digitalWrite(STEP_PIN[i], HIGH);
-  delayMicroseconds(2);  // A4988 needs >= 1 us STEP high
-  digitalWrite(STEP_PIN[i], LOW);
+  if (i == 0) {
+    // both X motors on one port write (D2 + D3 = PORTD bits 2, 3), so they never drift apart
+    uint8_t m = _BV(2) | _BV(3);
+    if (sq1) m &= ~_BV(2);
+    if (sq2) m &= ~_BV(3);
+    if (sq1 || sq2) {
+      if (++xSkew > X_SQUARE_MAX) {  // the other switch never closed: stop before the frame twists
+        if (seeking) homeFail(0, sq1 ? F("X motor 2 switch not found (Y- header)") : F("X motor 1 switch not found (X- header)"));
+        else limitAlarm(0);
+        return;
+      }
+    }
+    PORTD |= m;
+    delayMicroseconds(2);  // A4988 needs >= 1 us STEP high
+    PORTD &= ~m;
+  } else {
+    digitalWrite(STEP_PIN[i], HIGH);
+    delayMicroseconds(2);
+    digitalWrite(STEP_PIN[i], LOW);
+  }
   a.pos += a.dir;
   a.lastStepUs = now;
+
+  // Moving away from a pressed switch has to let it go within a few mm. If it
+  // stays pressed, the switch is not at the end we think it is (e.g. the Z top
+  // switch on the Hold header) and we are driving into it: stop.
+  if (a.limit && !ahead) {
+    if (++a.awaySteps > 4L * cfg.ax[i].backoff + 16) {   // just past the most homing backs off
+      if (a.home != H_NONE) {
+        hardStop(i);
+        homeFail(i, F("switch stayed pressed while moving away from it: check its header (Z: top = Abort, bottom = Hold) or hdir / inv"));
+      } else {
+        limitAlarm(i);
+      }
+      return;
+    }
+  } else {
+    a.awaySteps = 0;
+  }
 
   long remaining = (a.target - a.pos) * a.dir;
   if (remaining <= 0) {
@@ -305,15 +436,63 @@ void runAll() {
   runAxis(2);
 }
 
+bool readSwitch(uint8_t pin, uint8_t nc, unsigned long &since) {
+  bool raw = (digitalRead(pin) == LOW) != (bool)nc;
+  if (!raw) { since = 0; return false; }
+  unsigned long now = micros();
+  if (since == 0) since = now | 1;   // 0 means "not pressed"
+  return now - since >= DEBOUNCE_US;
+}
+
+long homePosition(uint8_t i);
+
+// Which end a switch that just closed is at. The - and + switches share a pin,
+// so: the end the axis was heading for, or, when it was standing still (switch
+// pressed by hand, or already pressed at power-on), the end nearest its
+// position if it is homed. Not homed and standing still: not known.
+int8_t switchEnd(uint8_t i) {
+  Axis &a = ax[i];
+  AxisCfg &c = cfg.ax[i];
+  if (a.dir != 0) return a.dir;
+  if (!a.homed) return 0;
+  return labs(a.pos - homePosition(i)) <= 4 * c.backoff ? c.homeDir : -c.homeDir;
+}
+
 void readLimits() {
+  bool x1 = readSwitch(LIMIT_PIN[0], cfg.ax[0].limitNC, xLimSince[0]);
+  bool x2 = readSwitch(X2_LIMIT_PIN, cfg.ax[0].limitNC, xLimSince[1]);
+  if (x1 != xLim[0] || x2 != xLim[1]) statusNow = true;
+  xLim[0] = x1;
+  xLim[1] = x2;
+  if (!x1 && !x2) xSkew = 0;  // squaring done once both X switches are clear again
+  // Z has its two switches on separate pins, so its end is always known.
+  bool z1 = readSwitch(LIMIT_PIN[2], cfg.ax[2].limitNC, ax[2].limitSince);
+  bool z2 = readSwitch(Z_FAR_LIMIT_PIN, cfg.ax[2].limitNC, zFarSince);
+  // Each Z pin gets its own edge: with one switch already pressed (or stuck),
+  // "either pressed" never changes when the other one closes, so it would be missed.
+  bool zRose = (z1 && !zLim[0]) || (z2 && !zLim[1]);
+  if (z1 && !zLim[0]) zRosePin = 0;
+  else if (z2 && !zLim[1]) zRosePin = 1;
+  if (z1 != zLim[0] || z2 != zLim[1]) statusNow = true;
+  zLim[0] = z1;
+  zLim[1] = z2;
+  int8_t zd = ax[2].dir;
+  int8_t e0 = zHomePin == 0 ? cfg.ax[2].homeDir : -cfg.ax[2].homeDir;  // end the A0 switch is at
+  int8_t zEnd = (zd != 0 && ((z1 && e0 == zd) || (z2 && -e0 == zd))) ? zd : z1 ? e0 : -e0;  // prefer the end we are heading for
   for (uint8_t i = 0; i < 3; i++) {
     Axis &a = ax[i];
-    bool raw = (digitalRead(LIMIT_PIN[i]) == LOW) != (bool)cfg.ax[i].limitNC;
-    if (!raw) a.limitCount = 0;
-    else if (a.limitCount < DEBOUNCE_READS) a.limitCount++;
-    bool now = a.limitCount >= DEBOUNCE_READS;
-    if (now != a.limit) statusNow = true;
+    bool now = i == 0 ? (x1 || x2) : i == 2 ? (z1 || z2) : readSwitch(LIMIT_PIN[i], cfg.ax[i].limitNC, a.limitSince);
+    int8_t end = !now ? 0 : i == 2 ? zEnd : now != a.limit ? switchEnd(i) : a.limEnd;
+    if (now != a.limit || end != a.limEnd) statusNow = true;
+    if (a.dir != 0 && (i == 2 ? zRose : now && !a.limit)) a.limitRose = true;
     a.limit = now;
+    a.limEnd = end;
+  }
+  // Gripper switches are always normally-open.
+  for (uint8_t k = 0; k < 2; k++) {
+    bool g = readSwitch(GRIP_SW_PIN[k], 0, gripSwSince[k]);
+    if (g != gripSw[k]) statusNow = true;
+    gripSw[k] = g;
   }
 }
 
@@ -340,7 +519,10 @@ void startHoming(uint8_t i) {
   AxisCfg &c = cfg.ax[i];
   hardStop(i);
   a.hitSwitch = false;
-  if (a.limit) {  // already on the switch: pull off first
+  a.backTries = 0;
+  // Already on the home switch (or on a Z switch we have not learned yet: most
+  // likely the home one, as that is where Z rests): pull off first.
+  if (a.limit && (a.limEnd != -c.homeDir || (i == 2 && !zHomeKnown))) {
     a.home = H_BACKOFF1;
     startMove(i, a.pos - c.homeDir * c.backoff, c.homeSpeed, true);
   } else {
@@ -364,7 +546,14 @@ void updateHoming(uint8_t i) {
       break;
 
     case H_BACKOFF1:
-      if (a.limit) { homeFail(i, F("switch still pressed after backoff")); return; }
+      if (a.limit) {
+        if (++a.backTries < 4) {  // not clear yet: keep backing off a little more
+          startMove(i, a.pos - c.homeDir * c.backoff, c.homeSpeed, true);
+          return;
+        }
+        homeFail(i, F("switch still pressed after backing off"));
+        return;
+      }
       a.home = H_SLOW;
       startMove(i, a.pos + c.homeDir * c.backoff * 3, max(c.homeSpeed / 5, 20.0f), true);
       break;
@@ -427,6 +616,14 @@ void updateHomeAll() {
 }
 
 // ---------- Gripper ----------
+// Stop the servo where it is (it holds that angle).
+void gripHold() {
+  gripTarget = (int)(gripPos + 0.5);
+  gripPos = gripTarget;
+  gripper.write(gripTarget);
+  statusNow = true;
+}
+
 void gripTo(int angle) {
   gripTarget = constrain(angle, 0, 180);
   if (!gripAttached) {
@@ -434,6 +631,7 @@ void gripTo(int angle) {
     gripper.attach(SERVO_PIN);
     gripAttached = true;
   }
+  if (gripBlocked()) { gripHold(); return; }
   if (cfg.gripSpeed == 0) {
     gripPos = gripTarget;
     gripper.write(gripTarget);
@@ -443,6 +641,7 @@ void gripTo(int angle) {
 
 void updateGrip() {
   if (!gripMoving()) return;
+  if (gripBlocked()) { gripHold(); return; }  // jaws reached the open or closed switch
   unsigned long now = millis();
   if (now - lastGripMs < 20) return;
   float stepDeg = cfg.gripSpeed * (now - lastGripMs) / 1000.0;
@@ -472,17 +671,22 @@ void setDrivers(bool on) {
 // ---------- Reports ----------
 void printStatus() {
   const char *st = alarm ? "ALARM" : homingActive() ? "HOME" : busy() ? "RUN" : "IDLE";
-  uint8_t lim = 0, hom = 0;
+  uint16_t lim = 0;
+  uint8_t hom = 0;
   for (uint8_t i = 0; i < 3; i++) {
     if (ax[i].limit) lim |= 1 << i;
+    if (ax[i].limEnd < 0) lim |= 32 << i;
+    if (ax[i].limEnd > 0) lim |= 256 << i;
     if (ax[i].homed) hom |= 1 << i;
   }
+  if (xLim[0]) lim |= 8;
+  if (xLim[1]) lim |= 16;
   char buf[128];
-  snprintf(buf, sizeof(buf), "@S %s %ld %ld %ld %ld %ld %ld %ld %ld %ld %u %u %d %u %u",
+  snprintf(buf, sizeof(buf), "@S %s %ld %ld %ld %ld %ld %ld %ld %ld %ld %u %u %d %u %u %u",
            st, ax[0].pos, ax[1].pos, ax[2].pos,
            ax[0].target, ax[1].target, ax[2].target,
            (long)(ax[0].speed * ax[0].dir), (long)(ax[1].speed * ax[1].dir), (long)(ax[2].speed * ax[2].dir),
-           lim, hom, (int)(gripPos + 0.5), gripAttached, driversOn);
+           lim, hom, (int)(gripPos + 0.5), gripAttached, driversOn, gripSw[0] | (gripSw[1] << 1));
   Serial.println(buf);
 }
 
@@ -516,6 +720,60 @@ void printHelp() {
   Serial.println(F("set g open|close|speed <v>"));
   Serial.println(F("cfg / save / load / defaults"));
   Serial.println(F("status (or ?)          one status line"));
+  Serial.println(F("cal / cal set <key> <v..> / cal save / cal clear   board calibration"));
+}
+
+// ---------- Board calibration (written by gantry_calibrate.py) ----------
+// Kept in its own EEPROM block so "save"/"defaults" never touch it.
+// Every key is stored as floats; "cal" prints only the keys that are set.
+struct CalKey { const char *name; uint8_t at; uint8_t n; };
+const CalKey CAL_KEYS[] = {
+  {"a1", 0, 2}, {"h8", 2, 2}, {"file", 4, 2}, {"rank", 6, 2}, {"along", 8, 1},
+  {"ztravel", 9, 1}, {"zpick", 10, 1}, {"park", 11, 2}, {"spm", 13, 3},
+};
+const uint8_t CAL_NKEYS = sizeof(CAL_KEYS) / sizeof(CAL_KEYS[0]);
+struct BoardCal { uint16_t magic; uint16_t have; float v[16]; };
+const uint16_t BCAL_MAGIC = 0xB0C1;
+const int BCAL_ADDR = 512;
+BoardCal bcal;
+
+void loadBoardCal() {
+  EEPROM.get(BCAL_ADDR, bcal);
+  if (bcal.magic != BCAL_MAGIC) { bcal.magic = BCAL_MAGIC; bcal.have = 0; }
+}
+
+void printBoardCal() {
+  char num[16];
+  for (uint8_t k = 0; k < CAL_NKEYS; k++) {
+    if (!(bcal.have & (1u << k))) continue;
+    Serial.print(F("@CAL "));
+    Serial.print(CAL_KEYS[k].name);
+    for (uint8_t j = 0; j < CAL_KEYS[k].n; j++) {
+      dtostrf(bcal.v[CAL_KEYS[k].at + j], 1, 4, num);
+      Serial.print(' ');
+      Serial.print(num);
+    }
+    Serial.println();
+  }
+  Serial.println(bcal.have ? F("@CAL ok") : F("@CAL none"));
+}
+
+// cal | cal set <key> <v..> | cal save | cal clear
+void calCommand(char **tok, uint8_t n) {
+  if (n == 1) { printBoardCal(); ok(tok[0]); return; }
+  if (!strcmp(tok[1], "save")) { EEPROM.put(BCAL_ADDR, bcal); ok(tok[0]); return; }
+  if (!strcmp(tok[1], "clear")) { bcal.have = 0; EEPROM.put(BCAL_ADDR, bcal); ok(tok[0]); return; }
+  if (!strcmp(tok[1], "set") && n >= 3) {
+    for (uint8_t k = 0; k < CAL_NKEYS; k++) {
+      if (strcmp(tok[2], CAL_KEYS[k].name)) continue;
+      if (n != 3u + CAL_KEYS[k].n) { err(F("cal set: wrong number of values")); return; }
+      for (uint8_t j = 0; j < CAL_KEYS[k].n; j++) bcal.v[CAL_KEYS[k].at + j] = atof(tok[3 + j]);
+      bcal.have |= 1u << k;
+      ok(tok[0]);
+      return;
+    }
+  }
+  err(F("usage: cal | cal set a1|h8|file|rank|along|ztravel|zpick|park|spm <v..> | cal save | cal clear"));
 }
 
 // ---------- Command parsing ----------
@@ -682,6 +940,7 @@ void handleLine(char *line) {
   else if (!strcmp(cmd, "defaults")) { loadDefaults(); printConfig(); ok(cmd); }
   else if (!strcmp(cmd, "cfg"))      { printConfig(); ok(cmd); }
   else if (!strcmp(cmd, "status") || !strcmp(cmd, "?")) { statusNow = true; }
+  else if (!strcmp(cmd, "cal"))      { calCommand(tok, n); }
   else if (!strcmp(cmd, "help"))     { printHelp(); ok(cmd); }
   else err(F("unknown command - type help"));
 }
@@ -709,15 +968,25 @@ void setup() {
     pinMode(LIMIT_PIN[i], INPUT_PULLUP);  // switch between pin and GND
     digitalWrite(STEP_PIN[i], LOW);
   }
+  pinMode(X2_LIMIT_PIN, INPUT_PULLUP);
+  pinMode(Z_FAR_LIMIT_PIN, INPUT_PULLUP);
+  pinMode(GRIP_SW_PIN[0], INPUT_PULLUP);
+  pinMode(GRIP_SW_PIN[1], INPUT_PULLUP);
+  pinMode(X2_STEP_PIN, OUTPUT);
+  pinMode(X2_DIR_PIN, OUTPUT);
+  digitalWrite(X2_STEP_PIN, LOW);
   pinMode(EN_PIN, OUTPUT);
 
   Serial.begin(115200);
   loadConfig();
+  loadBoardCal();
+  { uint8_t z = EEPROM.read(ZPIN_ADDR); if (z <= 1) { zHomePin = z; zHomeKnown = true; } }
   gripPos = gripTarget = cfg.gripOpen;
   setDrivers(true);
 
-  Serial.println(F("@BOOT ChessBot 1.0"));
+  Serial.println(F("@BOOT ChessBot 1.13"));
   printConfig();
+  printBoardCal();
   Serial.println(F("Type help for commands"));
   statusNow = true;
 }

@@ -7,7 +7,8 @@ firmware/chess_robot/chess_robot.ino through gantry.GantryLink.
 All coordinates are machine positions in motor steps, measured from the
 limit switches after homing. They come from the board calibration in
 gantry_calibration.json, which the dashboard's Board calibration card writes
-(jog over a1 / h8 / park, press "= here", Save).
+(jog over a1 / h8 / park, press "= here", Save), overridden by the copy stored
+on the Uno itself (firmware "cal" command), which gantry_calibrate.py writes.
 """
 
 import json
@@ -21,15 +22,63 @@ import config
 CAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gantry_calibration.json")
 
 DEFAULT_CALIBRATION = {
-    "a1": [4000, 4000],       # centre of a1 (x, y steps)
-    "h8": [26400, 26400],     # centre of h8
+    # X / Y run at 6.25 steps/mm (full steps, 16-tooth GT2 pulleys): placeholders until
+    # gantry_calibrate.py measures the real ones.
+    "a1": [313, 313],         # centre of a1 (x, y steps), ~50 mm from home
+    "h8": [2500, 2500],       # centre of h8, 7 squares (350 mm) further
     "filesAlongY": False,     # True when files a..h run along the Y axis
     "zTravel": 0,             # Z that clears every piece while moving
     "zPick": 8000,            # Z to grab a piece
     "zPlace": None,           # Z to release a piece (None = same as zPick)
-    "park": [1000, 1000],     # where the gripper waits between moves
+    "park": [80, 80],         # where the gripper waits between moves (~13 mm from home)
     "grave0": None,           # centre of capture slot 0 (None = one square past rank 8)
+    # Exact square-to-square steps (x, y) along a file (a->b) and along a rank (1->2), from
+    # gantry_calibrate.py: they follow the board even when it is turned against the gantry
+    # axes. Used only while they agree with a1 / h8 (a1 + 7 file + 7 rank = h8), so after
+    # a1 / h8 are changed by hand the plain straight-axis model above takes over again.
+    "fileVec": None,
+    "rankVec": None,
+    "spm": None,              # measured steps/mm [x, y, z] (z may be 0 = not measured)
 }
+
+# Board calibration read from the Uno's EEPROM ("cal" command, firmware 1.13+). It sits
+# on top of gantry_calibration.json, so the machine carries its own calibration.
+UNO_CALIBRATION = {}
+
+
+def cal_to_uno(cal):
+    """Calibration dict -> {uno key: [values]} for 'cal set <key> <values>'."""
+    out = {}
+    for k, uk in (("a1", "a1"), ("h8", "h8"), ("park", "park"), ("fileVec", "file"),
+                  ("rankVec", "rank"), ("spm", "spm")):
+        v = cal.get(k)
+        if v:
+            out[uk] = [float(x) for x in v]
+    if cal.get("spm") and len(out["spm"]) == 2:
+        out["spm"].append(0.0)
+    if "filesAlongY" in cal:
+        out["along"] = [1.0 if cal["filesAlongY"] else 0.0]
+    for k, uk in (("zTravel", "ztravel"), ("zPick", "zpick")):
+        if cal.get(k) is not None:
+            out[uk] = [float(cal[k])]
+    return out
+
+
+def cal_from_uno(u):
+    """{uno key: [values]} (from GantryLink.read_cal) -> calibration dict entries."""
+    cal = {}
+    for uk, k in (("a1", "a1"), ("h8", "h8"), ("park", "park")):
+        if uk in u:
+            cal[k] = [int(round(x)) for x in u[uk]]
+    for uk, k in (("file", "fileVec"), ("rank", "rankVec"), ("spm", "spm")):
+        if uk in u:
+            cal[k] = [round(x, 4) for x in u[uk]]
+    if "along" in u:
+        cal["filesAlongY"] = u["along"][0] >= 0.5
+    for uk, k in (("ztravel", "zTravel"), ("zpick", "zPick")):
+        if uk in u:
+            cal[k] = int(round(u[uk][0]))
+    return cal
 
 
 def load_calibration():
@@ -39,15 +88,54 @@ def load_calibration():
             cal.update({k: v for k, v in json.load(f).items() if k in DEFAULT_CALIBRATION})
     except (OSError, ValueError):
         pass
+    cal.update(UNO_CALIBRATION)
     return cal
 
 
-def save_calibration(new):
+def _take_uno(u):
+    UNO_CALIBRATION.clear()
+    UNO_CALIBRATION.update(cal_from_uno(u))
+    if UNO_CALIBRATION:
+        print(f"[ArmKinematics] Using the Uno's calibration: {UNO_CALIBRATION}")
+    else:
+        print(f"[ArmKinematics] The Uno has no calibration stored; using {os.path.basename(CAL_FILE)}")
+
+
+def follow_uno_calibration(gantry, ask_after=3.0):
+    """Keeps UNO_CALIBRATION in step with every "@CAL" listing the Uno prints (at boot,
+    and after anyone sends "cal", e.g. gantry_calibrate.py through the server), and
+    asks once if no listing has arrived after `ask_after` seconds."""
+    gantry.on_cal = _take_uno
+    if gantry.board_cal_seen:
+        _take_uno(gantry.board_cal)
+
+    def ask():
+        time.sleep(ask_after)
+        if not gantry.board_cal_seen:
+            try:
+                gantry.read_cal()
+            except Exception as e:
+                print(f"[ArmKinematics] No calibration from the Uno ({e}); using {os.path.basename(CAL_FILE)}")
+    import threading
+    threading.Thread(target=ask, daemon=True).start()
+
+
+def save_calibration(new, gantry=None):
+    """Saves to gantry_calibration.json and, when `gantry` is given, to the Uno's EEPROM
+    (its values then override the file everywhere). Raises GantryError if the Uno write fails."""
+    new = {k: v for k, v in new.items() if k in DEFAULT_CALIBRATION}
     cal = load_calibration()
-    cal.update({k: v for k, v in new.items() if k in DEFAULT_CALIBRATION})
+    cal.update(new)
+    file_cal = {k: cal[k] for k in DEFAULT_CALIBRATION}
     with open(CAL_FILE, "w") as f:
-        json.dump(cal, f, indent=2)
-    return cal
+        json.dump(file_cal, f, indent=2)
+    if gantry is not None:
+        gantry.write_cal(cal_to_uno(cal))
+        UNO_CALIBRATION.update(cal_from_uno(cal_to_uno(cal)))
+    else:
+        for k in new:                      # a file save must not be hidden by older Uno values
+            UNO_CALIBRATION.pop(k, None)
+    return load_calibration()
 
 
 class ArmKinematics:
@@ -57,10 +145,56 @@ class ArmKinematics:
             gantry = GantryLink()
         self.gantry = gantry
         self.cal = load_calibration()
+        self.rotation_fn = None     # () -> where a1 sits on the mat (grid_mask rotation); None = the saved one
+
+    def rotation(self):
+        if self.rotation_fn:
+            return self.rotation_fn()
+        from grid_mask import load_rotation
+        return load_rotation()
+
+    def _file_rank_of_cell(self, col, row):
+        """Mat cell (col 0..11, row 0..7, fractions allowed) -> (file, rank) indices, extended
+        linearly past the board (so the capture columns 8..11 get file / rank values too)."""
+        from board_vision import square_to_cell
+        rot = self.rotation()
+        o = square_to_cell(0, 0, rot)
+        f1, r1 = square_to_cell(1, 0, rot), square_to_cell(0, 1, rot)
+        a = [[f1[0] - o[0], r1[0] - o[0]], [f1[1] - o[1], r1[1] - o[1]]]   # (file, rank) -> (col, row)
+        det = a[0][0] * a[1][1] - a[0][1] * a[1][0]
+        dc, dr = col - o[0], row - o[1]
+        return ((a[1][1] * dc - a[0][1] * dr) / det, (a[0][0] * dr - a[1][0] * dc) / det)
+
+    def cell_to_steps(self, col, row):
+        """Machine (x, y) steps over the centre of mat cell (col, row) - any of the 12 x 8."""
+        f, r = self._file_rank_of_cell(col, row)
+        fv, rv = self._vectors()
+        ox, oy = self.cal["a1"]
+        return (round(ox + f * fv[0] + r * rv[0]), round(oy + f * fv[1] + r * rv[1]))
+
+    def steps_to_cell(self, x, y):
+        """Inverse of cell_to_steps, fractional: (col, row) of the cell whose centre is at (x, y)."""
+        from board_vision import square_to_cell
+        fv, rv = self._vectors()
+        ox, oy = self.cal["a1"]
+        dx, dy = x - ox, y - oy
+        det = fv[0] * rv[1] - rv[0] * fv[1]
+        f = (dx * rv[1] - rv[0] * dy) / det
+        r = (fv[0] * dy - fv[1] * dx) / det
+        rot = self.rotation()
+        o = square_to_cell(0, 0, rot)
+        f1, r1 = square_to_cell(1, 0, rot), square_to_cell(0, 1, rot)
+        return (o[0] + f * (f1[0] - o[0]) + r * (r1[0] - o[0]), o[1] + f * (f1[1] - o[1]) + r * (r1[1] - o[1]))
 
     # ---------- geometry ----------
     def _vectors(self):
         a1, h8 = self.cal["a1"], self.cal["h8"]
+        fv, rv = self.cal.get("fileVec"), self.cal.get("rankVec")
+        if fv and rv:
+            ex = a1[0] + 7 * (fv[0] + rv[0]) - h8[0]
+            ey = a1[1] + 7 * (fv[1] + rv[1]) - h8[1]
+            if abs(ex) <= 20 and abs(ey) <= 20:          # still matches a1 / h8
+                return (float(fv[0]), float(fv[1])), (float(rv[0]), float(rv[1]))
         dx, dy = (h8[0] - a1[0]) / 7.0, (h8[1] - a1[1]) / 7.0
         if self.cal["filesAlongY"]:
             return (0.0, dy), (dx, 0.0)       # file vector, rank vector
@@ -79,13 +213,13 @@ class ArmKinematics:
 
     def capture_slot_to_steps(self, slot):
         """
-        Capture boxes 0..31 sit in the 4 mat columns past rank 8 (see grid_mask):
-        slot k is in column 8 + k // 8, row (file) k % 8.
+        Capture boxes 0..31 sit in the 4 mat columns 8..11 past the board (see grid_mask):
+        slot k is in column 8 + k // 8, row k % 8, whichever corner a1 is in.
         """
         slot = max(0, min(31, slot))
         if self.cal["grave0"]:
             return self._cell(slot % 8, slot // 8, origin=self.cal["grave0"])
-        return self._cell(slot % 8, 8 + slot // 8)
+        return self.cell_to_steps(8 + slot // 8, slot % 8)
 
     # ---------- planning ----------
     def generate_move_trajectory(self, board, move):

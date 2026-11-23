@@ -16,6 +16,8 @@ import sys
 import cv2
 import numpy as np
 
+from board_vision import square_to_cell, cell_to_square
+
 COLS, ROWS = 12, 8
 BOARD_COLS = 8                 # a-h
 CELL_PX = 100                  # size of one cell in the warped image
@@ -27,21 +29,38 @@ DEFAULT_CORNERS = [(25, 44), (632, 42), (632, 447), (25, 447)]
 CORNERS_FILE = "grid_corners.json"
 
 
-def load_corners():
+# Where a1 is on the mat, as a rotation (see board_vision.A1_CORNER):
+# 0 = a1 bottom-left (White at the bottom), 1 = top-left (the original layout:
+# columns are ranks, rows are files), 2 = top-right, 3 = bottom-right.
+DEFAULT_ROTATION = 1
+
+
+def _load():
     if os.path.exists(CORNERS_FILE):
         with open(CORNERS_FILE) as f:
-            return np.array(json.load(f)["corners"], dtype=np.float32)
-    return np.array(DEFAULT_CORNERS, dtype=np.float32)
+            return json.load(f)
+    return {}
 
 
-def save_corners(corners):
+def load_corners():
+    return np.array(_load().get("corners", DEFAULT_CORNERS), dtype=np.float32)
+
+
+def load_rotation():
+    return int(_load().get("rotation", DEFAULT_ROTATION)) % 4
+
+
+def save_corners(corners, rotation=None):
+    data = {"corners": [list(map(float, c)) for c in corners],
+            "rotation": load_rotation() if rotation is None else int(rotation) % 4}
     with open(CORNERS_FILE, "w") as f:
-        json.dump({"corners": [list(map(float, c)) for c in corners]}, f, indent=2)
+        json.dump(data, f, indent=2)
 
 
 class GridMask:
-    def __init__(self, corners=None):
+    def __init__(self, corners=None, rotation=None):
         self.corners = load_corners() if corners is None else np.array(corners, dtype=np.float32)
+        self.rot = load_rotation() if rotation is None else int(rotation) % 4
         dst = np.array([[0, 0], [WARP_W - 1, 0], [WARP_W - 1, WARP_H - 1], [0, WARP_H - 1]], dtype=np.float32)
         self.M = cv2.getPerspectiveTransform(self.corners, dst)
         self.Minv = cv2.getPerspectiveTransform(dst, self.corners)
@@ -59,11 +78,14 @@ class GridMask:
                          [col * CELL_PX, (row + 1) * CELL_PX]]], dtype=np.float32)
         return cv2.perspectiveTransform(pts, self.Minv)[0]
 
-    @staticmethod
-    def square_name(col, row):
-        # Physical board orientation: columns 0..7 are ranks 1..8 (White on left, Black on right)
-        # rows 0..7 are files a..h (top to bottom)
-        return "abcdefgh"[row] + str(col + 1)
+    def square_name(self, col, row):
+        """Name of the board square in cell (col 0..7, row 0..7), e.g. 'e4'."""
+        f, r = cell_to_square(col, row, self.rot)
+        return "abcdefgh"[f] + str(r + 1)
+
+    def square_cell(self, square):
+        """python-chess square -> (col, row) cell on the mat."""
+        return square_to_cell(square % 8, square // 8, self.rot)
 
     @staticmethod
     def capture_slot_index(col, row):

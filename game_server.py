@@ -11,7 +11,7 @@ runs the game panel.
 
 Run on Raspberry Pi (or any computer):
     python3 game_server.py                 # auto-detects the Arduino and camera
-    python3 game_server.py --sim           # built-in robot simulator
+    python3 game_server.py --sim           # the 3D world simulator (sim/world.py; dashboard: 3D twin)
     python3 game_server.py --no-camera     # type moves instead of detecting them
     python3 game_server.py --serial /dev/ttyUSB0 --camera 1 --port 8080
 
@@ -35,11 +35,13 @@ import cv2
 import numpy as np
 import chess
 
-from grid_mask import GridMask, save_corners, load_corners
+from grid_mask import GridMask, save_corners, load_corners, load_rotation, COLS, ROWS, BOARD_COLS
+from board_vision import find_board, OccupancyModel, rotations_for, A1_CORNER
 from piece_tracker import PieceTracker
 from chess_engine import ChessGame
-from arm_kinematics import ArmKinematics, load_calibration, save_calibration
+from arm_kinematics import ArmKinematics, follow_uno_calibration, load_calibration, save_calibration
 from gantry import GantryLink, GantryError
+from twin import Twin, SimFeed, WEB_DIR
 
 PORT = 8080
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,16 +75,47 @@ arm_choice = [None]            # "resume" / "skip" after an arm error
 game_gen = [0]                 # bumped by "New game"
 
 corners = load_corners().copy()
+rotation = [load_rotation()]
 lock = threading.Lock()
 
-grid = GridMask(corners)
+grid = GridMask(corners, rotation[0])
 tracker = PieceTracker(grid)
+occ_model = OccupancyModel()
+vision = {"detect": None, "occ": None}   # last board detection, live piece tracking
+latest_frame = [None]
 engine = None
 arm = None
 gantry = None
+twin = None                # twin.Twin: sim / real mode, 3D pose, cell navigation
+camera_gen = [0]           # bumped when the camera source changes (mode switch)
 latest_warped = [None]
 camera_enabled = [True]
 camera_index = [None]
+camera_file = [None]       # --camera-file: replay a picture instead of a camera (testing)
+
+
+def keep_corners():
+    """Saves the grid corners - for the real camera only (sim mode keeps them in memory)."""
+    if twin is None or twin.mode != "sim":
+        save_corners(corners, rotation[0])
+
+
+def on_mode(mode):
+    """After a sim / real switch: the other camera, its grid corners and board side."""
+    with lock:
+        if mode == "sim":
+            corners[:] = twin.sim_corners()
+            rotation[0] = twin.sim_rotation()
+        else:
+            corners[:] = load_corners()
+            rotation[0] = load_rotation()
+    occ_model.thr = None
+    vision["occ"] = None
+    tracker.baseline = None
+    camera_gen[0] += 1
+    if arm is not None:
+        arm.rotation_fn = twin.rotation
+    state["status_text"] = ("Simulator: " if mode == "sim" else "Real robot: ") + state["status_text"].split(": ", 1)[-1]
 
 
 class Restart(Exception):
@@ -101,7 +134,32 @@ def has_camera():
 
 
 # ───── Camera ─────
+class StillCamera:
+    """A picture or video file that behaves like a camera (loops, ~30 fps)."""
+    def __init__(self, path):
+        self.path, self.cap = path, cv2.VideoCapture(path)
+    def read(self):
+        time.sleep(1 / 30)
+        ok, frame = self.cap.read()
+        if not ok:                      # end of the file: start over
+            self.cap.release()
+            self.cap = cv2.VideoCapture(self.path)
+            ok, frame = self.cap.read()
+        return ok, frame
+    def release(self):
+        self.cap.release()
+
+
 def open_camera():
+    if twin is not None and twin.mode == "sim" and not camera_file[0]:
+        if twin.cam is None:
+            state["camera"] = f"no simulated camera ({twin.cam_error or 'Blender?'})"
+            return None
+        state["camera"] = "simulated camera (Blender)"
+        return SimFeed(twin.cam)
+    if camera_file[0]:
+        state["camera"] = f"file {os.path.basename(camera_file[0])}"
+        return StillCamera(camera_file[0])
     backend = cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
     for idx in ([camera_index[0]] if camera_index[0] is not None else [0, 1, 2, 3, 4]):
         cap = cv2.VideoCapture(idx, backend)
@@ -118,9 +176,13 @@ def open_camera():
 
 def capture_loop():
     cap = None
+    gen = camera_gen[0]
     n, t0 = 0, time.time()
     while True:
+        if cap is not None and gen != camera_gen[0]:        # sim <-> real: other camera
+            cap.release(); cap = None
         if cap is None:
+            gen = camera_gen[0]
             cap = open_camera()
             if cap is None:
                 state["camera"] = "NO CAMERA - check USB"
@@ -132,12 +194,17 @@ def capture_loop():
             continue
 
         with lock:
-            g = GridMask(corners)
+            g = GridMask(corners, rotation[0])
+        tracker.grid = g
 
         warped = g.warp(frame)
+        latest_frame[0] = frame
         latest_warped[0] = warped
+        if n % 5 == 0:
+            vision["occ"] = occ_model.state(warped)
 
         overlay = g.draw_overlay(frame)
+        draw_pieces(overlay, g)
         phase = state["phase"]
         status = state["status_text"]
         cv2.putText(overlay, f"{phase}: {status}", (8, 18),
@@ -158,6 +225,71 @@ def capture_loop():
             n, t0 = 0, time.time()
 
 
+# ───── Piece tracking ─────
+def expected_cells(g):
+    """Where the game expects pieces: (occupied, known), 8 x 12 bools each.
+    Capture boxes count as known (empty) only while nothing has been captured."""
+    board = engine.board if engine else chess.Board()
+    occ = np.zeros((ROWS, COLS), bool)
+    for sq in board.piece_map():
+        col, row = g.square_cell(sq)
+        occ[row, col] = True
+    known = np.ones((ROWS, COLS), bool)
+    if len(board.piece_map()) < 32:
+        known[:, BOARD_COLS:] = False
+    return occ, known
+
+
+def calibrate_pieces():
+    warp = latest_warped[0]
+    if warp is None:
+        return False
+    occ, known = expected_cells(tracker.grid)
+    vision["occ"] = occ_model.calibrate(warp, occ, known)
+    print(f"[Vision] Piece tracking calibrated, threshold {occ_model.thr:.1f}")
+    return True
+
+
+def piece_report(g):
+    """Live occupancy compared with the game, for /api/state."""
+    st = vision["occ"]
+    if st is None:
+        return {"calibrated": False}
+    exp, known = expected_cells(g)
+    seen = st["occupied"]
+    missing = [g.square_name(c, r) for r in range(ROWS) for c in range(BOARD_COLS) if exp[r, c] and not seen[r, c]]
+    extra = [g.square_name(c, r) for r in range(ROWS) for c in range(BOARD_COLS) if seen[r, c] and not exp[r, c]]
+    return {
+        "calibrated": True,
+        "occupied": seen.astype(int).tolist(),
+        "expected": [[int(exp[r, c]) if known[r, c] else None for c in range(COLS)] for r in range(ROWS)],
+        "names": [[g.square_name(c, r) if c < BOARD_COLS else None for c in range(COLS)] for r in range(ROWS)],
+        "seen": int(seen[:, :BOARD_COLS].sum()),
+        "want": int(exp[:, :BOARD_COLS].sum()),
+        "captured_seen": int(seen[:, BOARD_COLS:].sum()),
+        "missing": missing, "extra": extra,
+    }
+
+
+def draw_pieces(img, g):
+    """Marks cells with a piece on the camera overlay; red where the game disagrees."""
+    st = vision["occ"]
+    if st is None:
+        return
+    exp, known = expected_cells(g)
+    for r in range(ROWS):
+        for c in range(COLS):
+            seen = st["occupied"][r, c]
+            wrong = known[r, c] and seen != exp[r, c]
+            if not seen and not wrong:
+                continue
+            ctr = tuple(int(v) for v in g.cell_to_image_poly(c, r).mean(axis=0))
+            if seen:
+                cv2.circle(img, ctr, 6, (0, 0, 255) if wrong else (0, 220, 255), -1)
+            if wrong:
+                cv2.circle(img, ctr, 11, (0, 0, 255), 2)
+
+
 # ───── Game Loop ─────
 def game_loop():
     global engine, arm
@@ -167,6 +299,8 @@ def game_loop():
     print("[Game] Initializing engine and arm...")
     engine = ChessGame()
     arm = ArmKinematics(gantry)
+    if twin is not None:
+        arm.rotation_fn = twin.rotation
 
     while True:
         gen = game_gen[0]
@@ -230,9 +364,10 @@ def human_turn(gen):
         time.sleep(1.5)  # let the board fully stabilize
         scores = tracker.compute_diff_scores(latest_warped[0])
         # Score each legal move: mat rows are files, columns are ranks
+        g = tracker.grid
         for move in engine.get_legal_moves():
-            from_col, from_row = chess.square_rank(move.from_square), chess.square_file(move.from_square)
-            to_col, to_row = chess.square_rank(move.to_square), chess.square_file(move.to_square)
+            from_col, from_row = g.square_cell(move.from_square)
+            to_col, to_row = g.square_cell(move.to_square)
             candidates.append((scores[from_row, from_col] + scores[to_row, to_col], move))
         candidates.sort(key=lambda x: -x[0])
     top = candidates[:5]
@@ -280,6 +415,7 @@ def human_turn(gen):
     # Update baseline
     if has_camera():
         tracker.set_baseline(latest_warped[0])
+        calibrate_pieces()
 
 
 def engine_turn(gen):
@@ -387,6 +523,12 @@ class Handler(BaseHTTPRequestHandler):
                 "waypoints": state["arm_waypoints"],
                 "arm_step": state["arm_step"],
                 "gantry": gantry.info(),
+                "mode": twin.mode if twin else None,
+                "vision": {
+                    "rotation": rotation[0], "a1": A1_CORNER[rotation[0]],
+                    "detect": vision["detect"],
+                    "pieces": piece_report(tracker.grid) if has_camera() else {"calibrated": False},
+                },
             })
             self._send(200, "application/json", body.encode())
 
@@ -394,6 +536,7 @@ class Handler(BaseHTTPRequestHandler):
             warp = latest_warped[0]
             if warp is not None and camera_enabled[0]:
                 tracker.set_baseline(warp)
+                calibrate_pieces()
                 print("[API] Baseline captured!")
                 state["status_text"] = "Baseline captured!"
             if state["phase"] in ("BASELINE", "WAIT_REBASELINE"):
@@ -430,11 +573,62 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/serial/events":
             self._serial_events()
 
+        elif u.path == "/api/pose/events":
+            self._pose_events()
+
+        elif u.path == "/api/twin/info":
+            self._send(200, "application/json", json.dumps(twin.info()).encode())
+
+        elif u.path.startswith("/twin/"):
+            name = u.path[len("/twin/"):]
+            types = {".json": "application/json", ".bin": "application/octet-stream", ".png": "image/png"}
+            ext = os.path.splitext(name)[1]
+            path = os.path.join(WEB_DIR, name)
+            if "/" in name or ext not in types or not os.path.isfile(path):
+                self._send(404, "text/plain", b"not found")
+                return
+            with open(path, "rb") as f:
+                self._send(200, types[ext], f.read())
+
+        elif u.path == "/api/detect_board":
+            frame = latest_frame[0]
+            if frame is None:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": "No camera picture yet."}).encode())
+                return
+            res = find_board(frame)
+            out = {k: v for k, v in res.items() if k not in ("corners", "board")}
+            if res["ok"]:
+                with lock:
+                    valid = rotations_for(res["dark_corners"])
+                    if rotation[0] not in valid:
+                        rotation[0] = valid[0]
+                    corners[:] = res["corners"]
+                    keep_corners()
+                out["corners"] = np.round(res["corners"], 1).tolist()
+                out["a1"] = A1_CORNER[rotation[0]]
+                occ_model.thr = None            # squares moved: piece tracking must be re-learned
+                vision["occ"] = None
+            vision["detect"] = out
+            print(f"[Vision] {res['message']}")
+            self._send(200, "application/json", json.dumps(out).encode())
+
+        elif u.path == "/api/flip_board":
+            with lock:
+                rotation[0] = (rotation[0] + 2) % 4      # a1 to the opposite dark corner
+                keep_corners()
+            occ_model.thr = None
+            vision["occ"] = None
+            self._send(200, "application/json", json.dumps({"a1": A1_CORNER[rotation[0]]}).encode())
+
+        elif u.path == "/api/calibrate_pieces":
+            ok = has_camera() and calibrate_pieces()
+            self._send(200 if ok else 409, "text/plain", b"ok" if ok else b"no camera picture")
+
         elif u.path == "/move":
             i, dx, dy = int(q["i"][0]), float(q["dx"][0]), float(q["dy"][0])
             with lock:
                 corners[i] = corners[i] + np.array([dx, dy], dtype=np.float32)
-                save_corners(corners)
+                keep_corners()
             self._send(200, "text/plain", b"ok")
 
         elif u.path in ("/mask.mjpg", "/raw.mjpg", "/warp.mjpg", "/heatmap.mjpg"):
@@ -471,13 +665,53 @@ class Handler(BaseHTTPRequestHandler):
             gantry.send(body)
             self._send(200, "text/plain", b"ok")
 
-        elif u.path == "/api/calibration":
+        elif u.path == "/api/mode":
             try:
-                cal = save_calibration(json.loads(body))
+                mode = json.loads(body or "{}").get("mode")
+                twin.set_mode(mode)
+                self._send(200, "application/json", json.dumps({"ok": True, "mode": twin.mode}).encode())
+            except GantryError as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "mode": twin.mode, "message": str(e)}).encode())
+            except ValueError as e:
+                self._send(400, "text/plain", str(e).encode())
+
+        elif u.path == "/api/goto":
+            try:
+                req = json.loads(body or "{}")
+                nav = twin.goto(req.get("cell", ""), lower=bool(req.get("lower")))
+                self._send(200, "application/json", json.dumps({"ok": True, "nav": nav}).encode())
+            except (GantryError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path == "/api/calibration" and twin.mode == "sim":
+            # the simulator keeps its own calibration (on the simulated Uno): never the real files
+            try:
+                new = {k: v for k, v in json.loads(body).items() if k in load_calibration()}
+                cal = load_calibration()
+                cal.update(new)
+                from arm_kinematics import cal_to_uno
+                gantry.write_cal(cal_to_uno(cal))
+            except (ValueError, GantryError) as e:
+                self._send(400, "text/plain", str(e).encode())
+                return
+            self._send(200, "application/json", json.dumps(load_calibration()).encode())
+
+        elif u.path == "/api/calibration":
+            if gantry.busy_reason:
+                self._send(409, "text/plain", f"busy - {gantry.busy_reason}".encode())
+                return
+            try:
+                new = json.loads(body)
+                try:
+                    cal = save_calibration(new, gantry)     # json file + the Uno's EEPROM
+                    where = "file and Uno"
+                except GantryError as e:
+                    cal = save_calibration(new)             # old firmware / no board: file only
+                    where = f"file only ({e})"
             except ValueError as e:
                 self._send(400, "text/plain", str(e).encode())
                 return
-            print(f"[API] Calibration saved: {cal}")
+            print(f"[API] Calibration saved to {where}: {cal}")
             self._send(200, "application/json", json.dumps(cal).encode())
 
         else:
@@ -506,6 +740,21 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             gantry.unsubscribe(q)
 
+    def _pose_events(self):
+        """The 3D twin's pose (twin.pose()) about 20 times a second, as Server-Sent Events."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        n = -1
+        try:
+            while True:
+                p, n = twin.wait_pose(n)
+                self.wfile.write(("data: " + json.dumps(p) + "\n\n").encode())
+                self.wfile.flush()
+        except Exception:
+            pass
+
     def _send(self, code, ctype, body):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -524,16 +773,23 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Chess robot game server + dashboard")
     ap.add_argument("--port", type=int, default=PORT, help="web port (default 8080)")
     ap.add_argument("--serial", help="Arduino serial port (default: auto-detect)")
-    ap.add_argument("--sim", action="store_true", help="use the built-in robot simulator")
+    ap.add_argument("--sim", action="store_true", help="start in the 3D simulator (switch on the dashboard)")
     ap.add_argument("--camera", type=int, help="camera index (default: first that works)")
     ap.add_argument("--no-camera", action="store_true", help="no camera: type the moves you play")
+    ap.add_argument("--camera-file", help="replay a picture or video instead of a camera (testing)")
     args = ap.parse_args()
 
     print("=" * 50)
     print("  CHESS ROBOT - Game Server v3 (gantry)")
     print("=" * 50)
-    gantry = GantryLink(port=args.serial, simulate=args.sim)
+    twin = Twin(serial_port=args.serial, start="sim" if args.sim else "auto")
+    gantry = twin.link                      # the real Uno or the simulated one, swapped by twin.set_mode
+    twin.on_mode.append(on_mode)
+    if twin.mode == "sim":
+        on_mode("sim")
+    follow_uno_calibration(gantry)          # the Uno's stored calibration overrides the json
     camera_index[0] = args.camera
+    camera_file[0] = args.camera_file
     if args.no_camera:
         camera_enabled[0] = False
         state["camera"] = "disabled (--no-camera)"

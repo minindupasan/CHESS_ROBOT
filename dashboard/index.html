@@ -132,6 +132,65 @@ summary { cursor: pointer; color: var(--ink-2); font-weight: 600; font-size: 13p
 .jog .hold { font-weight: 700; }
 .goto { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; margin-top: 8px; }
 
+/* ---------- Limit switch map ---------- */
+.sw-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.sw-head h2 { margin: 0; }
+.sw-count { margin-left: auto; font-size: 12px; color: var(--muted); }
+.sw-count b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sw-count.done b { color: #7ddc7d; }
+.sw-map { display: block; width: 100%; height: auto; margin: 2px 0 6px; overflow: visible; }
+.sw-map .rail { stroke-width: 3; stroke-linecap: round; opacity: .55; }
+.sw-map .beam { stroke-width: 4; stroke-linecap: round; transition: transform .25s ease-out; }
+.sw-map .tag { font-size: 9.5px; fill: var(--muted); font-family: var(--mono); }
+.sw-map .note { font-size: 9px; fill: #6d6c66; }
+.sw-map .carriage { transition: transform .25s ease-out; }
+.sw-map .divider { stroke: var(--surface-3); stroke-width: 1; stroke-dasharray: 2 4; }
+.sw-map .jaw { fill: var(--surface); stroke: #6d6c66; stroke-width: 2; transition: transform .25s ease-out; }
+.sw-map .jaw.on { stroke: var(--muted); fill: var(--muted); }
+.sw .body { fill: var(--surface-3); stroke: #4a4a46; stroke-width: 1; transition: fill .12s, stroke .12s; }
+.sw .lever { stroke: #8a8983; stroke-width: 1.6; stroke-linecap: round; fill: none; transform-box: fill-box; transform-origin: left center; transform: rotate(-26deg); transition: transform .12s ease-out; }
+.sw .roller { fill: #8a8983; stroke: none; }
+.sw .halo { fill: var(--warn); opacity: 0; transition: opacity .15s; }
+.sw .ring { fill: none; stroke: var(--ink); stroke-width: 1.2; opacity: 0; }
+.sw.on .body { fill: var(--warn); stroke: #ffd27a; }
+.sw.on .lever { transform: rotate(0deg); stroke: #ffd27a; }
+.sw.on .roller { fill: #ffd27a; }
+.sw.on .halo { opacity: .22; }
+.sw.maybe .body { fill: none; stroke: var(--warn); stroke-dasharray: 2 2; }
+.sw.maybe .halo { opacity: .1; }
+.sw.hit .body { fill: var(--crit); stroke: #ff9a9a; }
+.sw.hit .lever, .sw.hit .roller { stroke: #ff9a9a; fill: #ff9a9a; }
+.sw.hit .halo { fill: var(--crit); opacity: .35; animation: sw-pulse 1s ease-in-out infinite; }
+.sw.hl .ring { opacity: .7; }
+.sw.seen:not(.on):not(.hit) .body { stroke: rgba(125, 220, 125, .65); }
+@keyframes sw-pulse { 50% { opacity: .08; } }
+
+.sw-list { display: grid; grid-template-columns: auto 1fr auto auto; column-gap: 10px; font-size: 12.5px; margin: 0; }
+.sw-row { display: contents; }
+.sw-row > * { padding: 5px 0; border-top: 1px solid var(--border); }
+.sw-row:first-child > * { border-top: 0; }
+.sw-row .dot { width: 9px; height: 9px; border-radius: 50%; background: #3a3a37; align-self: center; padding: 0; box-shadow: inset 0 0 0 1px var(--border); border-top: 0; margin: 5px 0; }
+.sw-row .name { color: var(--ink-2); }
+.sw-row .wire { font-family: var(--mono); font-size: 11.5px; color: var(--muted); text-align: right; }
+.sw-row .state { font-size: 11.5px; color: var(--muted); min-width: 54px; text-align: right; }
+.sw-row.on .dot { background: var(--warn); box-shadow: 0 0 8px var(--warn); }
+.sw-row.on .name, .sw-row.on .state { color: #ffd27a; }
+.sw-row.maybe .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn); }
+.sw-row.maybe .state { color: #ffd27a; }
+.sw-row.hit .dot { background: var(--crit); box-shadow: 0 0 8px var(--crit); }
+.sw-row.hit .name, .sw-row.hit .state { color: #ffb4b4; }
+.sw-row.seen:not(.on):not(.hit):not(.maybe) .state { color: #7ddc7d; }
+.sw-row:hover > * { background: rgba(255, 255, 255, .03); }
+.sw-log { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; min-height: 20px; }
+.sw-log div { display: flex; gap: 10px; padding: 1px 0; color: var(--ink-2); }
+.sw-log time { color: var(--muted); font-family: var(--mono); font-size: 11px; min-width: 58px; }
+.sw-log .off { color: var(--muted); }
+.sw-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+@media (prefers-reduced-motion: reduce) {
+  .sw .lever, .sw .halo, .sw .body, .sw-map .beam, .sw-map .carriage, .sw-map .jaw { transition: none; }
+  .sw.hit .halo { animation: none; }
+}
+
 /* ---------- Visualisation ---------- */
 .viz-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .viz-head h2 { margin: 0; }
@@ -237,9 +296,99 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
 .fen { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; }
 .cam { display: block; width: 100%; max-width: 640px; margin-top: 8px; border-radius: 8px; background: #141413; min-height: 120px; }
 .pads { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+/* Camera: board detection and piece tracking */
+.cam-tools { margin-top: 8px; }
+.cam-msg { margin: 6px 0 0; font-size: 12px; color: var(--ink-2); }
+.cam-msg.bad { color: var(--serious); }
+.occ-wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; margin-top: 10px; }
+.occ { display: grid; grid-template-columns: repeat(8, 22px) 6px repeat(4, 22px); grid-auto-rows: 22px; }
+.occ i { position: relative; display: block; background: #d9d6cc; }
+.occ i.dk { background: #3a3936; }
+.occ i.cap { background: #c9d3e2; box-shadow: inset 0 0 0 1px #7d93b8; }
+.occ i.gap { background: none; }
+.occ i::after { content: ''; position: absolute; inset: 5px; border-radius: 50%; }
+.occ i.on::after { background: var(--warn); box-shadow: 0 0 0 1.5px #0008; }
+.occ i.miss::after { box-shadow: inset 0 0 0 2.5px var(--crit); }
+.occ i.extra::after { background: var(--crit); }
+.occ-info { font-size: 12px; color: var(--ink-2); max-width: 260px; }
+.occ-info b { color: var(--ink); font-weight: 600; }
+.occ-info .bad { color: var(--serious); }
+.occ-key { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; color: var(--muted); }
+.occ-key span::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.occ-key .k-on::before { background: var(--warn); }
+.occ-key .k-miss::before { box-shadow: inset 0 0 0 2px var(--crit); }
+.occ-key .k-extra::before { background: var(--crit); }
 .pad-wrap b { display: block; font-size: 12px; color: var(--ink-2); font-weight: 600; margin-bottom: 4px; }
 .pad { display: grid; grid-template-columns: repeat(3, 30px); gap: 3px; }
 .pad button { padding: 4px 0; }
+
+/* ---------- Digital twin (3D) ---------- */
+.twin { padding: 0; overflow: hidden; }
+.twin-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; }
+.twin-head h2 { margin: 0; }
+.seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--page); border: 1px solid var(--border); }
+.seg button { border: 0; background: transparent; border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.seg button:hover { background: rgba(255, 255, 255, .06); }
+.seg button.on { background: var(--surface-3); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+.seg.mode button.on[data-m=sim] { background: rgba(57, 135, 229, .24); color: #b5d4fb; }
+.seg.mode button.on[data-m=real] { background: rgba(25, 158, 112, .24); color: #98e8c8; }
+.seg button.wait { opacity: .55; }
+.twin-live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--muted); }
+.twin-live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #55534e; }
+.twin-live.on { color: #98e8c8; }
+.twin-live.on::before { background: #2fd39a; box-shadow: 0 0 0 0 rgba(47, 211, 154, .6); animation: twinPulse 1.6s infinite; }
+.twin-live.sim.on { color: #b5d4fb; }
+.twin-live.sim.on::before { background: #5aa2ff; animation-name: twinPulseB; }
+@keyframes twinPulse { 0% { box-shadow: 0 0 0 0 rgba(47, 211, 154, .55); } 70% { box-shadow: 0 0 0 7px rgba(47, 211, 154, 0); } 100% { box-shadow: 0 0 0 0 rgba(47, 211, 154, 0); } }
+@keyframes twinPulseB { 0% { box-shadow: 0 0 0 0 rgba(90, 162, 255, .55); } 70% { box-shadow: 0 0 0 7px rgba(90, 162, 255, 0); } 100% { box-shadow: 0 0 0 0 rgba(90, 162, 255, 0); } }
+.twin-stage {
+  position: relative; height: clamp(400px, 56vh, 640px); overflow: hidden; cursor: grab;
+  background: radial-gradient(130% 95% at 50% -10%, #2a2e37 0%, #16181d 48%, #0b0b0d 100%);
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.twin-stage:active { cursor: grabbing; }
+.twin-stage.pick { cursor: pointer; }
+.twin-stage canvas { display: block; width: 100%; height: 100%; }
+.twin-hud {
+  position: absolute; pointer-events: none; font-size: 12px; color: var(--ink-2);
+  background: rgba(14, 15, 18, .66); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, .08); border-radius: 12px; padding: 10px 12px;
+}
+.twin-hud.tl { top: 12px; left: 12px; min-width: 220px; }
+.twin-hud.tr { top: 12px; right: 12px; }
+.twin-hud.bl { left: 12px; bottom: 12px; max-width: min(520px, 60%); }
+.twin-hud .k { color: var(--muted); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; font-weight: 700; }
+.twin-hud .v { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); font-size: 13px; }
+.twin-hud .grid2 { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; align-items: baseline; margin-top: 6px; }
+.twin-hud .cellname { font-size: 22px; font-weight: 800; color: var(--ink); letter-spacing: .02em; line-height: 1; }
+.twin-hud .good { color: #7ddc7d; } .twin-hud .warn { color: #ffd27a; } .twin-hud .bad { color: #ffb4b4; }
+.legend3d { display: grid; gap: 5px; }
+.legend3d span { display: flex; align-items: center; gap: 8px; }
+.legend3d i { width: 18px; height: 3px; border-radius: 2px; background: var(--c); box-shadow: 0 0 6px var(--c); }
+.legend3d i.dash { background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 8px); box-shadow: none; }
+.twin-steps { display: flex; gap: 4px; flex-wrap: wrap; margin: 6px 0 4px; }
+.twin-steps b { padding: 3px 9px; border-radius: 999px; background: rgba(255, 255, 255, .06); color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .03em; transition: all .25s; }
+.twin-steps b.on { background: rgba(57, 214, 255, .22); color: #a8ecff; box-shadow: 0 0 12px rgba(57, 214, 255, .25); }
+.twin-steps b.done { color: #98e8c8; background: rgba(25, 158, 112, .16); }
+.twin-steps b.err { color: #ffb4b4; background: rgba(208, 59, 59, .2); }
+.twin-msg { font-size: 12px; color: var(--ink-2); }
+.twin-pip {
+  position: absolute; right: 12px; bottom: 12px; width: 27%; max-width: 330px; aspect-ratio: 16 / 9.4; object-fit: cover;
+  border-radius: 10px; border: 1px solid rgba(255, 255, 255, .14); box-shadow: 0 10px 30px rgba(0, 0, 0, .55); background: #000;
+}
+.twin-pip-label { position: absolute; right: 20px; bottom: calc(12px + min(27%, 330px) * 0.5875 - 26px); font-size: 10px; font-weight: 700; letter-spacing: .1em; color: #fff; text-shadow: 0 1px 3px #000; pointer-events: none; }
+.twin-tip {
+  position: absolute; pointer-events: none; transform: translate(14px, -50%); white-space: nowrap; font-size: 12px; font-weight: 600;
+  background: rgba(14, 15, 18, .85); border: 1px solid rgba(255, 255, 255, .12); border-radius: 8px; padding: 5px 9px; color: var(--ink);
+}
+.twin-tip small { color: var(--muted); font-weight: 400; margin-left: 6px; }
+.twin-cover[hidden], .twin-hud[hidden], .twin-pip[hidden], .twin-tip[hidden] { display: none; }
+.twin-cover { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; text-align: center; padding: 20px; }
+.twin-cover .spin { width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, .1); border-top-color: #5aa2ff; animation: twinSpin 0.9s linear infinite; margin: 0 auto 10px; }
+@keyframes twinSpin { to { transform: rotate(360deg); } }
+.twin-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 14px 12px; }
+.twin-foot .sq { width: 70px; text-transform: lowercase; font-family: var(--mono); }
+.twin-foot .opts { margin-left: auto; }
 </style>
 </head>
 <body>
@@ -267,6 +416,53 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
   <section class="col" id="axes"></section>
 
   <section class="col">
+    <div class="card twin" id="twinCard" hidden>
+      <div class="twin-head">
+        <h2>Digital twin · 3D</h2>
+        <div class="seg mode" id="twinMode" role="group" aria-label="Robot">
+          <button data-m="sim" title="The 3D world simulator: simulated Uno, gantry and camera">Simulator</button>
+          <button data-m="real" title="The Arduino on USB: the 3D model follows the real gantry live">Real robot</button>
+        </div>
+        <span class="twin-live" id="twinLive">NO SIGNAL</span>
+        <div class="grow"></div>
+        <div class="seg" id="twinViews" role="group" aria-label="View">
+          <button data-v="iso" class="on" title="Whole machine">3D</button>
+          <button data-v="top" title="From above">Top</button>
+          <button data-v="cam" title="From where the camera hangs">Camera</button>
+          <button data-v="follow" title="Keep the gripper in the middle">Follow</button>
+        </div>
+      </div>
+      <div class="twin-stage" id="twinStage">
+        <div class="twin-cover" id="twinCover"><div><div class="spin"></div>Loading the 3D model…</div></div>
+        <div class="twin-hud tl" id="twinHud" hidden></div>
+        <div class="twin-hud tr legend3d" id="twinLegend" hidden>
+          <span><i style="--c:#ff3b3b"></i>Jaw beacon</span>
+          <span><i class="dash" style="--c:#39d6ff"></i>Planned path</span>
+          <span><i style="--c:#ffb347"></i>Jaw trail</span>
+          <span><i style="--c:#7fb2ff"></i>Camera view</span>
+        </div>
+        <div class="twin-hud bl" id="twinNav" hidden></div>
+        <img class="twin-pip" id="twinPip" alt="Live camera" hidden>
+        <div class="twin-tip" id="twinTip" hidden></div>
+      </div>
+      <div class="twin-foot">
+        <label for="twinCell">Go to</label>
+        <input id="twinCell" class="sq" placeholder="e4" maxlength="5" autocomplete="off" spellcheck="false" title="A square (e4), a capture box (C0 … C31) or col,row">
+        <label title="Go down to the pick height, then back up"><input type="checkbox" id="twinLower"> lower</label>
+        <button id="twinGo" class="primary">Navigate</button>
+        <button id="twinTour" title="a1 → h1 → h8 → a8">Corner tour</button>
+        <button id="twinHome" title="Home all axes">Home</button>
+        <span class="hint" id="twinHint">or click a square in the 3D view</span>
+        <div class="opts">
+          <label><input type="checkbox" id="twinOptPath" checked> Path</label>
+          <label><input type="checkbox" id="twinOptTrail" checked> Trail</label>
+          <label><input type="checkbox" id="twinOptFov" checked> Camera view</label>
+          <label><input type="checkbox" id="twinOptPip" checked> Live camera</label>
+          <button class="small" id="twinClear">Clear trail</button>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="viz-head">
         <h2>Workspace · top view</h2>
@@ -286,7 +482,7 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
       </div>
       <div class="viz-foot">
         <span id="hoverInfo" class="num">Click the board to move there</span>
-        <span>Jog: <kbd>←</kbd><kbd>→</kbd> X · <kbd>↑</kbd><kbd>↓</kbd> Y · <kbd>PgUp</kbd><kbd>PgDn</kbd> Z · <kbd>O</kbd>/<kbd>C</kbd> grip · <kbd>Space</kbd> stop · <kbd>Esc</kbd> E-stop</span>
+        <span class="keys">Jog <kbd>A</kbd><kbd>D</kbd> X · <kbd>W</kbd><kbd>S</kbd> Y · <kbd>Q</kbd><kbd>E</kbd> Z (or arrows, PgUp/PgDn) · hold <kbd>Shift</kbd> full speed · <kbd>1</kbd>–<kbd>0</kbd> speed · <kbd>G</kbd> grip · <kbd>Space</kbd> stop · <kbd>Esc</kbd> E-stop</span>
       </div>
     </div>
 
@@ -319,8 +515,20 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
         <div><h3>Robot plan</h3><ol class="plan" id="gPlan"></ol></div>
       </div>
       <div class="fen" id="gFen"></div>
-      <details id="camDetails">
-        <summary>Camera &amp; grid corners</summary>
+      <details id="camDetails" open>
+        <summary>Camera, board &amp; pieces</summary>
+        <div class="row cam-tools">
+          <button id="camFind" class="primary" title="Find the board in the camera picture and line the grid up with it">Find board</button>
+          <button id="camFlip" title="Move a1 to the other dark corner (swaps which side White sits on)">Flip sides</button>
+          <button id="camCalib" title="Learn what empty squares look like, from the position the game expects right now">Calibrate pieces</button>
+          <span class="hint" id="camA1"></span>
+        </div>
+        <p class="cam-msg" id="camMsg">Press Find board once the whole mat is in view.</p>
+        <div class="occ-wrap">
+          <div class="occ" id="occGrid" role="img" aria-label="Pieces the camera sees"></div>
+          <div class="occ-info"><div id="occInfo">Piece tracking learns at Capture baseline, or press Calibrate pieces with the pieces where the game expects them.</div>
+            <div class="occ-key"><span class="k-on">seen</span><span class="k-miss">expected, not seen</span><span class="k-extra">not expected</span></div></div>
+        </div>
         <div class="row" style="margin-top:8px">
           <select id="camView">
             <option value="mask">Grid overlay</option><option value="raw">Raw</option>
@@ -339,6 +547,19 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
   </section>
 
   <section class="col side">
+    <div class="card" id="swCard">
+      <div class="sw-head">
+        <h2>Limit switches</h2>
+        <span class="sw-count" id="swCount" title="Press every switch by hand once to check its wiring"><b>0</b> of 10 checked</span>
+      </div>
+      <svg class="sw-map" id="swMap" viewBox="0 0 352 262" role="img" aria-label="Top view of the frame with every limit switch"></svg>
+      <div class="sw-list" id="swList"></div>
+      <div class="sw-log" id="swLog"><div class="off">Press a switch by hand to see it here.</div></div>
+      <div class="sw-foot">
+        <span class="hint grow">Green outline: seen pressed this session.</span>
+        <button class="small" id="swReset">Reset checks</button>
+      </div>
+    </div>
     <div class="card">
       <h2>Gripper · servo</h2>
       <div class="row">
@@ -513,14 +734,14 @@ const $$ = s => [...document.querySelectorAll(s)];
 // =====================================================================
 const SETTINGS_KEY = 'chessbot.dashboard.v1';
 const DEFAULT_SETTINGS = {
-  spm: [80, 80, 400],
+  spm: [6.25, 6.25, 400],
   units: 'mm',
   jogStep: 10,
   jogSpeedPct: 50,
   snap: true, liftZ: true, showPieces: true, showTrail: true,
   flipX: false, flipY: false, zUp: false,
   showStatus: false,
-  chess: { a1: [4000, 4000], h8: [26400, 26400], filesAlongY: false, zTravel: 0, zPick: 8000, zPlace: null, park: [1000, 1000], grave0: null },
+  chess: { a1: [313, 313], h8: [2500, 2500], filesAlongY: false, zTravel: 0, zPick: 8000, zPlace: null, park: [80, 80], grave0: null },
 };
 
 function loadSettings() {
@@ -539,8 +760,8 @@ function saveSettings() {
 // =====================================================================
 const M = {
   state: 'OFFLINE', pos: [0, 0, 0], tgt: [0, 0, 0], vel: [0, 0, 0],
-  lim: [false, false, false], homed: [false, false, false],
-  grip: 90, gripOn: false, en: false, cfg: null, lastAt: 0,
+  lim: [false, false, false], xlim: [false, false], limEnd: ['', '', ''], homed: [false, false, false],
+  grip: 90, gripOn: false, gripSw: [false, false], en: false, cfg: null, lastAt: 0,
   drift: [null, null, null], alarmReason: '',
 };
 const samples = [];   // {t, p:[3], v:[3]}
@@ -741,10 +962,14 @@ function parseStatus(line) {
   M.tgt = [n(5), n(6), n(7)];
   M.vel = [n(8), n(9), n(10)];
   M.lim = [0, 1, 2].map(i => !!((n(11) >> i) & 1));
+  M.xlim = [!!(n(11) & 8), !!(n(11) & 16)];   // X motor 1 / motor 2 switches (firmware 1.2+)
+  // which end the pressed switch is at (firmware 1.3+): '−', '+', or '?' when not known yet
+  M.limEnd = [0, 1, 2].map(i => !M.lim[i] ? '' : n(11) & (32 << i) ? '−' : n(11) & (256 << i) ? '+' : '?');
   M.homed = [0, 1, 2].map(i => !!((n(12) >> i) & 1));
   M.grip = n(13);
   M.gripOn = p[14] === '1';
   M.en = p[15] === '1';
+  M.gripSw = [!!(n(16) & 1), !!(n(16) & 2)];   // gripper open / closed switches (firmware 1.8+)
   M.lastAt = performance.now();
   if (M.state !== 'ALARM') M.alarmReason = '';
 
@@ -756,6 +981,7 @@ function parseStatus(line) {
     trail.push([M.pos[0], M.pos[1]]);
     if (trail.length > 600) trail.shift();
   }
+  trackSwitches();
   updateDom();
 }
 
@@ -1027,7 +1253,7 @@ function buildAxisCards() {
       <input type="range" id="jogSpeed" min="5" max="100" step="5" style="width:110px">
       <span class="num" id="jogSpeedLbl" style="width:38px;text-align:right"></span>
     </div>
-    <p class="hint" style="margin:8px 0 0">Hold buttons (or arrow keys) to jog continuously. If the dashboard loses contact, the board stops the jog by itself within 0.4 s.</p>`;
+    <p class="hint" style="margin:8px 0 0">Hold buttons (or W A S D, Q E, arrow keys) to jog continuously; hold Shift for full speed, 1–0 set the speed. If the dashboard loses contact, the board stops the jog by itself within 0.4 s.</p>`;
   host.appendChild(jc);
   $('#jogSpeed').value = settings.jogSpeedPct;
   $('#jogSpeed').addEventListener('input', e => { settings.jogSpeedPct = +e.target.value; saveSettings(); updateJogUi(); });
@@ -1152,10 +1378,10 @@ function writeConfig() {
 // =====================================================================
 const jogTimers = {};
 function jogActive() { return Object.keys(jogTimers).length > 0; }
-function jogStart(i, dir) {
+function jogStart(i, dir, fast = false) {
   if (!link || jogTimers[i] || !requireIdle()) return;
   const max = M.cfg?.ax[i]?.speed || 1000;
-  const sp = Math.max(20, Math.round(max * settings.jogSpeedPct / 100));
+  const sp = Math.max(20, Math.round(max * (fast ? 100 : settings.jogSpeedPct) / 100));
   const send = () => sendLine(`jog ${AXL[i]} ${dir} ${sp}`, true);
   send();
   jogTimers[i] = setInterval(send, 150);
@@ -1188,6 +1414,8 @@ function updateDom() {
     f('tgt').textContent = connected ? `${fmtPos(i, M.tgt[i])}` : '–';
     f('vel').textContent = connected ? `${fmtSpeed(i, M.vel[i])} ${isMm() ? 'mm/s' : 'st/s'}` : '–';
     f('lim').classList.toggle('on', connected && M.lim[i]);
+    f('lim').textContent = 'LIMIT' + (connected && M.lim[i] ? ' ' + M.limEnd[i] : '') +
+      (i === 0 && connected ? (M.xlim[0] ? ' 1' : '') + (M.xlim[1] ? ' 2' : '') : '');
     const hb = f('homed');
     hb.textContent = M.homed[i] ? 'HOMED' : 'NOT HOMED';
     hb.className = 'badge ' + (M.homed[i] ? 'good' : 'warn');
@@ -1249,7 +1477,157 @@ function updateDom() {
   msg.textContent = text;
   btn.hidden = !action;
   if (action) { btn.textContent = action[0]; btn.onclick = action[1]; }
+  updateSwitchMap(connected);
   dirty = true;
+}
+
+// =====================================================================
+// Limit switch map
+// =====================================================================
+// Every switch on the machine, where it sits on the frame and where it is wired.
+// x/y place it on the top-view drawing (beam = moves with the X position),
+// rot turns the lever to face whatever runs into it.
+const SWITCHES = [
+  { id: 'x1-', name: 'X− motor 1', header: 'X−', pin: 'D9', ax: 0, end: '−', motor: 0, x: 40, y: 44, rot: 90 },
+  { id: 'x2-', name: 'X− motor 2', header: 'Y−', pin: 'D10', ax: 0, end: '−', motor: 1, x: 40, y: 176, rot: 90 },
+  { id: 'x1+', name: 'X+ motor 1', header: 'X+', pin: 'D9', ax: 0, end: '+', motor: 0, x: 272, y: 44, rot: -90 },
+  { id: 'x2+', name: 'X+ motor 2', header: 'Y+', pin: 'D10', ax: 0, end: '+', motor: 1, x: 272, y: 176, rot: -90 },
+  { id: 'y-', name: 'Y− home', header: 'Z−', pin: 'D11', ax: 1, end: '−', beam: true, y: 160, rot: 0, tag: 'Y−' },
+  { id: 'y+', name: 'Y+ far end', header: 'Z+', pin: 'D11', ax: 1, end: '+', beam: true, y: 60, rot: 180, tag: 'Y+' },
+  { id: 'z-', name: 'Z− home', header: 'Abort', pin: 'A0', ax: 2, end: '−', x: 326, y: 50, rot: 180, tag: 'Z−' },
+  { id: 'z+', name: 'Z+ far end', header: 'Hold', pin: 'A1', ax: 2, end: '+', x: 326, y: 176, rot: 0, tag: 'Z+', tagBelow: true },
+  { id: 'g-open', name: 'Gripper open', header: 'Resume', pin: 'A2', grip: 0, x: 118, y: 232, rot: 90, tag: 'open', tagBelow: true },
+  { id: 'g-close', name: 'Gripper closed', header: 'SDA', pin: 'A4', grip: 1, x: 234, y: 232, rot: -90, tag: 'closed', tagBelow: true },
+];
+const BEAM_X0 = 74, BEAM_X1 = 238;
+const sw = { prev: null, seen: new Set(), events: [], built: false };
+
+// 'on', 'maybe' (pressed, end not known yet), or '' for each switch
+function switchStates() {
+  return SWITCHES.map(s => {
+    if (s.grip != null) return M.gripSw[s.grip] ? 'on' : '';
+    if (!M.lim[s.ax]) return '';
+    if (s.ax === 0 && !M.xlim[s.motor]) return '';
+    const e = M.limEnd[s.ax];
+    return e === s.end ? 'on' : e === '?' ? 'maybe' : '';
+  });
+}
+
+function trackSwitches() {
+  const now = switchStates();
+  if (sw.prev) {
+    now.forEach((st, k) => {
+      if ((st === 'on') === (sw.prev[k] === 'on')) return;
+      sw.events.unshift({ t: new Date(), s: SWITCHES[k], on: st === 'on' });
+    });
+    sw.events.length = Math.min(sw.events.length, 5);
+  }
+  now.forEach((st, k) => { if (st === 'on') sw.seen.add(SWITCHES[k].id); });
+  sw.prev = now;
+}
+
+function buildSwitchMap() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, parent, text) => {
+    const e = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text != null) e.textContent = text;
+    parent.appendChild(e);
+    return e;
+  };
+  const svg = $('#swMap');
+  svg.textContent = '';
+  // X rails, one per X motor
+  el('line', { class: 'rail', x1: 50, y1: 44, x2: 262, y2: 44, stroke: 'var(--x)' }, svg);
+  el('line', { class: 'rail', x1: 50, y1: 176, x2: 262, y2: 176, stroke: 'var(--x)' }, svg);
+  el('text', { class: 'note', x: 156, y: 38, 'text-anchor': 'middle' }, svg, 'X motor 1  (X socket)');
+  el('text', { class: 'note', x: 156, y: 191, 'text-anchor': 'middle' }, svg, 'X motor 2  (Y socket)');
+  // Y beam (rides the X rails) with its carriage and end switches
+  const beam = el('g', { id: 'swBeam' }, svg);
+  el('line', { class: 'beam', x1: 0, y1: 56, x2: 0, y2: 164, stroke: 'var(--y)' }, beam);
+  el('text', { class: 'note', x: -10, y: 116, 'text-anchor': 'end' }, beam, 'Y  (Z socket)');
+  el('rect', { id: 'swCarriage', class: 'carriage', x: -7, y: -6, width: 14, height: 12, rx: 3, fill: 'var(--surface)', stroke: 'var(--y)', 'stroke-width': 2 }, beam);
+  // Z column
+  el('line', { class: 'rail', x1: 326, y1: 62, x2: 326, y2: 164, stroke: 'var(--z)' }, svg);
+  el('text', { class: 'note', x: 340, y: 116, 'text-anchor': 'middle', transform: 'rotate(90 340 116)' }, svg, 'Z  (A socket)');
+  // Gripper: two jaws between its open and closed switches
+  el('line', { class: 'divider', x1: 0, y1: 206, x2: 352, y2: 206 }, svg);
+  el('text', { class: 'note', x: 176, y: 222, 'text-anchor': 'middle' }, svg, 'Gripper  (servo on CoolEn A3)');
+  el('rect', { id: 'swJawL', class: 'jaw', x: -3, y: 226, width: 6, height: 18, rx: 2 }, svg);
+  el('rect', { id: 'swJawR', class: 'jaw', x: -3, y: 226, width: 6, height: 18, rx: 2 }, svg);
+  el('circle', { id: 'swZ', class: 'carriage', cx: 0, cy: 0, r: 5, fill: 'var(--surface)', stroke: 'var(--z)', 'stroke-width': 2 }, svg);
+  el('text', { class: 'tag', x: 16, y: 114, 'text-anchor': 'middle' }, svg, 'X−');
+  el('text', { class: 'tag', x: 296, y: 114, 'text-anchor': 'middle' }, svg, 'X+');
+
+  for (const s of SWITCHES) {
+    const g = el('g', { class: 'sw', 'data-sw': s.id }, s.beam ? beam : svg);
+    const inner = el('g', { transform: `translate(${s.beam ? 0 : s.x} ${s.y}) rotate(${s.rot})` }, g);
+    el('circle', { class: 'halo', cx: 0, cy: 4, r: 13 }, inner);
+    el('circle', { class: 'ring', cx: 0, cy: 4, r: 15 }, inner);
+    el('rect', { class: 'body', x: -7, y: 0, width: 14, height: 8, rx: 2 }, inner);
+    const lever = el('g', { class: 'lever' }, inner);
+    el('line', { x1: -6, y1: -1, x2: 8, y2: -1 }, lever);
+    el('circle', { class: 'roller', cx: 8, cy: -1, r: 2 }, lever);
+    if (s.tag) el('text', { class: 'tag', x: s.beam ? 14 : s.x, y: s.beam ? s.y + 3 : s.tagBelow ? s.y + 26 : s.y - 16, 'text-anchor': s.beam ? 'start' : 'middle' }, g, s.tag);
+    g.append(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${s.name}: ${s.header} header, pin ${s.pin}` }));
+  }
+
+  const list = $('#swList');
+  list.textContent = '';
+  for (const s of SWITCHES) {
+    const row = document.createElement('div');
+    row.className = 'sw-row';
+    row.dataset.sw = s.id;
+    row.innerHTML = `<span class="dot"></span><span class="name">${s.name}</span><span class="wire">${s.header} ${s.pin}</span><span class="state">open</span>`;
+    const hl = on => svg.querySelector(`[data-sw="${s.id}"]`).classList.toggle('hl', on);
+    row.addEventListener('mouseenter', () => hl(true));
+    row.addEventListener('mouseleave', () => hl(false));
+    list.appendChild(row);
+  }
+  $('#swReset').onclick = () => { sw.seen.clear(); sw.events = []; updateSwitchMap(!!link); };
+  sw.built = true;
+}
+
+function updateSwitchMap(connected) {
+  if (!sw.built) buildSwitchMap();
+  const states = connected ? switchStates() : SWITCHES.map(() => '');
+  // the switch that caused a limit alarm, e.g. "limit X+"
+  const hit = connected && M.state === 'ALARM' && /^limit ([XYZ])([+-])?/.exec(M.alarmReason);
+  const frac = i => {
+    const t = M.cfg?.ax[i]?.travel || 0;
+    return connected && t > 0 && M.homed[i] ? Math.max(0, Math.min(1, M.pos[i] / t)) : 0.5;
+  };
+  $('#swBeam').setAttribute('transform', `translate(${BEAM_X0 + frac(0) * (BEAM_X1 - BEAM_X0)} 0)`);
+  $('#swCarriage').style.transform = `translateY(${148 - frac(1) * 76}px)`;
+  $('#swZ').style.transform = `translate(326px, ${72 + frac(2) * 90}px)`;
+  // jaw gap: wide at the open angle, shut at the closed angle
+  const g = M.cfg?.g;
+  const open = !connected || !g || g.open === g.close ? 0.5 : Math.max(0, Math.min(1, (M.grip - g.close) / (g.open - g.close)));
+  const gap = 4 + open * 60;
+  $('#swJawL').style.transform = `translateX(${176 - gap / 2 - 3}px)`;
+  $('#swJawR').style.transform = `translateX(${176 + gap / 2 + 3}px)`;
+  $('#swJawL').classList.toggle('on', connected && M.gripOn);
+  $('#swJawR').classList.toggle('on', connected && M.gripOn);
+
+  SWITCHES.forEach((s, k) => {
+    let st = states[k];
+    if (hit && st === 'on' && hit[1] === AX[s.ax] && (!hit[2] || hit[2] === (s.end === '+' ? '+' : '-'))) st = 'hit';
+    const seen = sw.seen.has(s.id);
+    const cls = (st ? ' ' + st : '') + (seen ? ' seen' : '');
+    const g = $(`#swMap [data-sw="${s.id}"]`);
+    g.setAttribute('class', 'sw' + cls + (g.classList.contains('hl') ? ' hl' : ''));
+    const row = $(`#swList [data-sw="${s.id}"]`);
+    row.className = 'sw-row' + cls;
+    row.lastChild.textContent = st === 'hit' ? 'stopped' : st === 'on' ? 'pressed' : st === 'maybe' ? 'end ?' : seen ? 'checked' : 'open';
+  });
+  const n = sw.seen.size;
+  $('#swCount').innerHTML = `<b>${n}</b> of ${SWITCHES.length} checked`;
+  $('#swCount').classList.toggle('done', n === SWITCHES.length);
+  const maybe = states.includes('maybe');
+  $('#swLog').innerHTML = (maybe ? '<div class="off">A switch is pressed while its axis is standing still and not homed, so which end it is at is unknown. Home that axis first.</div>' : '') +
+    (sw.events.length
+      ? sw.events.map(e => `<div${e.on ? '' : ' class="off"'}><time>${e.t.toLocaleTimeString([], { hour12: false })}</time>${e.s.name} ${e.on ? 'pressed' : 'released'}</div>`).join('')
+      : maybe ? '' : `<div class="off">${connected ? 'Press a switch by hand to see it here.' : 'Connect to see the switches live.'}</div>`);
 }
 
 // =====================================================================
@@ -1916,6 +2294,7 @@ function updateGame() {
 
   // camera
   $('#camDetails').hidden = !g.has_camera;
+  updateVision(g.vision);
   updateCam();
 }
 
@@ -1925,6 +2304,52 @@ function updateCam() {
   if ((img.getAttribute('src') || '') !== want) {
     if (want) img.src = want; else img.removeAttribute('src');   // closing stops the stream
   }
+}
+
+// Board detection result, a1 corner and the live piece map
+function updateVision(v) {
+  if (!v) return;
+  $('#camA1').textContent = `a1 is ${v.a1}`;
+  const p = v.pieces || {};
+  const grid = $('#occGrid');
+  if (!grid.childElementCount) {
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 13; c++) grid.append(document.createElement('i'));
+  }
+  const cells = grid.children;
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 12; c++) {
+    const el = cells[r * 13 + (c < 8 ? c : c + 1)];
+    const name = p.names?.[r]?.[c];
+    const dark = !!name && ('abcdefgh'.indexOf(name[0]) + +name[1]) % 2 === 1;   // a1 (0 + 1) is dark
+    const on = !!p.occupied?.[r]?.[c], exp = p.expected?.[r]?.[c];
+    let cls = c >= 8 ? 'cap' : dark ? 'dk' : '';
+    if (on) cls += exp === 0 ? ' extra' : ' on';
+    else if (exp === 1) cls += ' miss';
+    el.className = cls;
+    el.title = name || `capture box ${(c - 8) * 8 + r}`;
+  }
+  for (let r = 0; r < 8; r++) cells[r * 13 + 8].className = 'gap';
+  $('#occInfo').innerHTML = !p.calibrated
+    ? 'Piece tracking learns at <b>Capture baseline</b>, or press <b>Calibrate pieces</b> with the pieces where the game expects them.'
+    : `<b>${p.seen}</b> of ${p.want} pieces seen on the board` + (p.captured_seen ? `, ${p.captured_seen} in capture boxes` : '') +
+      (p.missing.length ? `<br><span class="bad">Not seen: ${p.missing.join(', ')}</span>` : '') +
+      (p.extra.length ? `<br><span class="bad">Unexpected piece: ${p.extra.join(', ')}</span>` : '') +
+      (!p.missing.length && !p.extra.length ? '<br>Matches the game.' : '');
+  const d = v.detect;
+  if (d) {
+    $('#camMsg').textContent = d.message;
+    $('#camMsg').classList.toggle('bad', !d.ok || d.visible < 0.999);
+  }
+}
+
+async function visionCall(path, label) {
+  try {
+    const r = await fetch(path, { cache: 'no-store' });
+    const t = await r.text();
+    if (!r.ok) throw new Error(t || 'HTTP ' + r.status);
+    if (label) toast(label);
+    pollGame();
+    return t;
+  } catch (e) { toast(e.message, 3500); }
 }
 
 function buildCornerPads() {
@@ -2114,6 +2539,13 @@ function wire() {
   $('#camDetails').addEventListener('toggle', updateCam);
   $('#camView').onchange = updateCam;
   buildCornerPads();
+  $('#camFind').onclick = async () => {
+    $('#camMsg').textContent = 'Looking for the board...';
+    const t = await visionCall('/api/detect_board');
+    if (t) { const d = JSON.parse(t); toast(d.ok ? 'Board found' : 'Board not found', 2500); }
+  };
+  $('#camFlip').onclick = () => visionCall('/api/flip_board', 'Sides flipped: press Calibrate pieces again');
+  $('#camCalib').onclick = () => visionCall('/api/calibrate_pieces', 'Piece tracking calibrated');
 
   // tests
   for (const b of $$('[data-test]')) b.onclick = () => TESTS[b.dataset.test]();
@@ -2159,20 +2591,40 @@ function wire() {
   $('#cfgRead').onclick = () => sendLine('cfg');
   $('#cfgDefaults').onclick = () => { if (confirm('Load firmware default settings? (not saved until you press Save)')) sendLine('defaults'); };
 
-  // keyboard
-  const KEYS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowDown: [1, -1], ArrowUp: [1, 1], PageDown: [2, -1], PageUp: [2, 1] };
+  // keyboard - matched on the physical key (e.code), so it works on any layout
+  // and with Shift held. Mac keyboards have no PgUp/PgDn, so Z is on Q/E too.
+  const KEYS = {
+    KeyA: [0, -1], ArrowLeft: [0, -1], KeyD: [0, 1], ArrowRight: [0, 1],   // X
+    KeyS: [1, -1], ArrowDown: [1, -1], KeyW: [1, 1], ArrowUp: [1, 1],      // Y
+    KeyQ: [2, -1], PageDown: [2, -1], KeyE: [2, 1], PageUp: [2, 1],        // Z
+  };
+  const setJogSpeed = pct => {
+    settings.jogSpeedPct = pct;
+    saveSettings();
+    $('#jogSpeed').value = pct;
+    updateJogUi();
+    toast(`Jog speed ${pct}%`, 1200);
+  };
   const typing = e => ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName) && e.target.type !== 'checkbox' && e.target.type !== 'range';
   window.addEventListener('keydown', e => {
     if (e.key === 'Escape') { $('#btnEstop').click(); e.preventDefault(); return; }
-    if (typing(e)) return;
-    if (KEYS[e.key]) {
+    if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;   // leave Cmd+C, Cmd+R ... alone
+    const c = e.code;
+    if (KEYS[c]) {
       e.preventDefault();
-      if (!e.repeat) jogStart(...KEYS[e.key]);
-    } else if (e.key === ' ') { e.preventDefault(); $('#btnStop').click(); }
-    else if (e.key === 'o' || e.key === 'O') sendLine('grip open');
-    else if (e.key === 'c' || e.key === 'C') sendLine('grip close');
+      if (!e.repeat) jogStart(KEYS[c][0], KEYS[c][1], e.shiftKey);
+    } else if (c === 'Space') { e.preventDefault(); $('#btnStop').click(); }
+    else if (e.repeat) return;
+    else if (c === 'KeyG') {
+      const g = M.cfg?.g;
+      const closed = g && M.gripOn && Math.abs(M.grip - g.close) < Math.abs(M.grip - g.open);
+      sendLine(closed ? 'grip open' : 'grip close');
+    }
+    else if (c === 'KeyO') sendLine('grip open');
+    else if (c === 'KeyC') sendLine('grip close');
+    else if (/^Digit[0-9]$/.test(c)) setJogSpeed(c === 'Digit0' ? 100 : +c.slice(5) * 10);
   });
-  window.addEventListener('keyup', e => { if (KEYS[e.key]) jogStop(KEYS[e.key][0]); });
+  window.addEventListener('keyup', e => { if (KEYS[e.code]) jogStop(KEYS[e.code][0]); });
   window.addEventListener('blur', stopAllJogs);
 }
 
@@ -2192,7 +2644,7 @@ class SimBot {
     const phys0 = [14000, 9000, 3000];        // where the carriage happens to be at power-on
     this.ax = [0, 1, 2].map(i => ({
       pos: 0, posF: 0, tgt: 0, pending: 0, hasPending: false, dir: 0, v: 0, cap: 0, cs: false,
-      limit: false, homed: false, home: H.NONE, hit: false, drift: 0, driftValid: false, jogUntil: 0, phys: phys0[i],
+      limit: false, end: 0, homed: false, home: H.NONE, hit: false, drift: 0, driftValid: false, jogUntil: 0, phys: phys0[i],
     }));
     this.alarm = false; this.drivers = true; this.homeAllStage = 0;
     this.grip = { pos: 90, tgt: 90, on: false };
@@ -2222,6 +2674,12 @@ class SimBot {
   // ----- helpers -----
   homingActive() { return this.homeAllStage > 0 || this.ax.some(a => a.home !== H.NONE); }
   gripMoving() { return this.grip.on && this.grip.pos !== this.grip.tgt; }
+  // simulated gripper switches: pressed when the servo sits at the open / closed angle
+  gripSw() {
+    if (!this.grip.on) return 0;
+    const at = d => Math.abs(this.grip.pos - d) < 1;
+    return (at(this.cfg.g.open) ? 1 : 0) | (at(this.cfg.g.close) ? 2 : 0);
+  }
   busy() { return this.ax.some(a => a.dir) || this.homingActive() || this.gripMoving(); }
   ok(c) { this.out('@OK ' + c); this.statusNow = true; }
   err(m) { this.out('@ERR ' + m); }
@@ -2258,18 +2716,32 @@ class SimBot {
     }
     this.homeAllStage = 0;
   }
-  limitAlarm(i) { this.stopAll(true); this.ax[i].homed = false; this.alarm = true; this.out('@ALARM limit ' + AX[i]); this.statusNow = true; }
+  limitAlarm(i) {
+    this.stopAll(true); this.ax[i].homed = false; this.alarm = true;
+    this.out('@ALARM limit ' + AX[i] + (this.ax[i].end > 0 ? '+' : '-')); this.statusNow = true;
+  }
+  // which end a switch that just closed is at - same rule as switchEnd() in the firmware
+  switchEnd(i) {
+    const a = this.ax[i], c = this.cfg.ax[i];
+    if (a.dir) return a.dir;
+    if (!a.homed) return 0;
+    return Math.abs(a.pos - this.homePos(i)) <= 4 * c.backoff ? c.hdir : -c.hdir;
+  }
   estop() { this.stopAll(true); this.alarm = true; this.out('@ALARM estop'); this.statusNow = true; }
 
   // ----- motion -----
   stepAxis(i, h) {
     const a = this.ax[i], c = this.cfg.ax[i];
-    a.limit = (a.phys <= 0) !== !!c.nc;  // switch sits at the low end of the frame
+    // switches at the low end of the frame; X and Y also have them at the far end,
+    // sharing a pin with the low one, so the end is inferred (Z's are on separate pins)
+    const lim = (a.phys <= 0 || (i < 2 && a.phys >= this.physTravel[i])) !== !!c.nc;
+    if (lim !== a.limit) { a.end = !lim ? 0 : i === 2 ? (a.phys <= 0 ? -1 : 1) : this.switchEnd(i); this.statusNow = true; }
+    a.limit = lim;
     if (!a.dir) return;
-    if (a.limit && a.dir === c.hdir) {
-      if (a.home === H.SEEK || a.home === H.SLOW) { a.hit = true; this.hardStop(i); } else this.limitAlarm(i);
-      return;
-    }
+    const seeking = (a.home === H.SEEK || a.home === H.SLOW) && a.dir === c.hdir;
+    if (seeking) {
+      if (a.limit && a.end === c.hdir) { a.hit = true; this.hardStop(i); return; }
+    } else if (a.limit && a.dir === a.end) { this.limitAlarm(i); return; }
     const rem = (a.tgt - a.posF) * a.dir;
     let v;
     if (a.cs) v = a.cap;
@@ -2303,7 +2775,7 @@ class SimBot {
   startHoming(i) {
     const a = this.ax[i], c = this.cfg.ax[i];
     this.hardStop(i); a.hit = false;
-    if (a.limit) { a.home = H.BACK1; this.startMove(i, a.pos - c.hdir * c.backoff, c.hspeed, true); }
+    if (a.limit && a.end !== -c.hdir) { a.home = H.BACK1; this.startMove(i, a.pos - c.hdir * c.backoff, c.hspeed, true); }
     else {
       a.home = H.SEEK;
       const seek = c.travel > 0 ? Math.floor(c.travel * 1.5) : 200000;
@@ -2368,11 +2840,17 @@ class SimBot {
   printStatus() {
     const st = this.alarm ? 'ALARM' : this.homingActive() ? 'HOME' : this.busy() ? 'RUN' : 'IDLE';
     let lim = 0, hom = 0;
-    this.ax.forEach((a, i) => { if (a.limit) lim |= 1 << i; if (a.homed) hom |= 1 << i; });
+    this.ax.forEach((a, i) => {
+      if (a.limit) lim |= 1 << i;
+      if (a.end < 0) lim |= 32 << i;
+      if (a.end > 0) lim |= 256 << i;
+      if (a.homed) hom |= 1 << i;
+    });
+    if (this.ax[0].limit) lim |= 8 | 16;
     const A = this.ax;
     this.out(`@S ${st} ${A[0].pos} ${A[1].pos} ${A[2].pos} ${A[0].tgt} ${A[1].tgt} ${A[2].tgt} ` +
       `${Math.trunc(A[0].v * A[0].dir)} ${Math.trunc(A[1].v * A[1].dir)} ${Math.trunc(A[2].v * A[2].dir)} ` +
-      `${lim} ${hom} ${Math.round(this.grip.pos)} ${this.grip.on ? 1 : 0} ${this.drivers ? 1 : 0}`);
+      `${lim} ${hom} ${Math.round(this.grip.pos)} ${this.grip.on ? 1 : 0} ${this.drivers ? 1 : 0} ${this.gripSw()}`);
   }
   printCfg() {
     this.cfg.ax.forEach((c, i) => this.out(`@C ${AX[i]} ${Math.trunc(c.speed)} ${Math.trunc(c.accel)} ${Math.trunc(c.hspeed)} ${c.travel} ${c.backoff} ${c.hdir} ${c.inv} ${c.nc} ${c.home}`));
@@ -2554,6 +3032,747 @@ window.addEventListener('resize', () => { dirty = true; });
     log('sys', 'Ready. Connect the Arduino over USB (Chrome/Edge) or press “Simulator” to try everything without hardware.');
   }
 })();
+// The 3D twin switched the server between the simulator and the real robot: the
+// board behind the server link is a different one now.
+window.addEventListener('twin-mode', e => {
+  const sim = e.detail.mode === 'sim';
+  M.cfg = null;
+  M.drift = [null, null, null];
+  log('sys', sim ? 'Server switched to the 3D simulator.' : 'Server switched to the real robot.');
+  setTimeout(() => { if (link) { sendLine('cfg', true); sendLine('?', true); } }, 900);
+  loadServerCal();
+  pollGame();
+});
+</script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script>
+// If three.js can't be fetched (no internet), say so instead of spinning forever.
+setTimeout(() => {
+  if (!window.__twinStarted && !document.querySelector('#twinCard').hidden) {
+    document.querySelector('#twinCover').innerHTML = '<div>The 3D view needs three.js from cdn.jsdelivr.net.<br>Check the internet connection and reload.</div>';
+  }
+}, 12000);
+</script>
+<script type="module">
+// =====================================================================
+// Digital twin: the machine in 3D (three.js), live from game_server.py's
+// /api/pose/events (simulator or real robot), with go-to-cell navigation.
+// Scene frame = Blender's = mat (x, -y, h) in mm, Z up.
+// =====================================================================
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+
+window.__twinStarted = true;
+const q = s => document.querySelector(s);
+const card = q('#twinCard'), stage = q('#twinStage'), cover = q('#twinCover');
+const hud = q('#twinHud'), navBox = q('#twinNav'), tip = q('#twinTip'), pip = q('#twinPip');
+const S = v => new THREE.Vector3(v[0], -v[1], v[2]);           // mat (x, y, h) -> scene
+const CYAN = 0x39d6ff, RED = 0xff3b3b, AMBER = 0xffb347, CAMBLUE = 0x7fb2ff;
+const say = (t, ms) => (window.toast ? window.toast(t, ms) : console.log(t));
+
+let meta, info = null, pose = null, poseAt = 0, cell = 50, cols = 12, rows = 8, boardCols = 8;
+// the gripper's moving parts (servo gear, gear-arms, lower links, fingers) and the shown servo angle
+const rig = {}; let gripShown = null;
+function gripRow(a) {                // servo angle (180 open .. 0 closed) -> linkage pose, interpolated
+  const T = meta.gripper.table, s = Math.max(0, Math.min(180, a));
+  let i = 0; while (i < T.length - 2 && T[i + 1][0] <= s) i++;
+  const A = T[i], B = T[i + 1], k = (s - A[0]) / ((B[0] - A[0]) || 1);
+  return A.map((v, j) => v + (B[j] - v) * k);
+}
+function poseGripper(a) {
+  if (!meta.gripper) return;
+  const [, cL, rL, yL, zL, cR, rR, yR, zR] = gripRow(a), d = Math.PI / 180;
+  if (rig.crankL) rig.crankL.rotation.x = cL * d;
+  if (rig.crankR) rig.crankR.rotation.x = cR * d;
+  if (rig.rockerL) rig.rockerL.rotation.x = rL * d;
+  if (rig.rockerR) rig.rockerR.rotation.x = rR * d;
+  if (rig.fingerL) rig.fingerL.position.set(0, yL, zL);
+  if (rig.fingerR) rig.fingerR.position.set(0, yR, zR);
+  if (rig.servo_gear) rig.servo_gear.rotation.x = -cL * d;     // meshes with the left gear-arm
+}
+let renderer, scene, camera, controls, matPlane, clock = new THREE.Clock();
+const groups = {}, shown = {}, cellInfo = new Map();
+const lineMats = [];
+let view = 'iso', tween = null, followLast = null, labelGroup = null;
+
+// ------------------------------------------------------------------ boot
+(async function start() {
+  try {
+    const r = await fetch('/api/twin/info', { cache: 'no-store' });
+    if (!r.ok) return;                       // not game_server.py (or an older one): no twin
+    setInfo(await r.json());
+  } catch (e) { return; }
+  card.hidden = false;
+  try {
+    const [m, bin] = await Promise.all([
+      fetch('/twin/scene.json', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('scene ' + r.status); return r.json(); }),
+      fetch('/twin/scene.bin', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('mesh ' + r.status); return r.arrayBuffer(); }),
+    ]);
+    meta = m;
+    cell = meta.grid.cell; cols = meta.grid.cols; rows = meta.grid.rows; boardCols = meta.grid.board_cols;
+    build(bin);
+  } catch (e) {
+    cover.innerHTML = `<div>Could not load the 3D model (${e.message}).</div>`;
+    return;
+  }
+  cover.hidden = true;
+  hud.hidden = navBox.hidden = false;
+  q('#twinLegend').hidden = false;
+  connectPose();
+  wireUi();
+  setView('iso', true);
+  setPip();
+  renderer.setAnimationLoop(tick);
+  setInterval(refreshInfo, 8000);
+})();
+
+async function refreshInfo() {
+  try {
+    const r = await fetch('/api/twin/info', { cache: 'no-store' });
+    if (r.ok) setInfo(await r.json());
+  } catch (e) { /* server restarting */ }
+}
+
+function setInfo(d) {
+  info = d;
+  cellInfo.clear();
+  for (const c of d.cells || []) cellInfo.set(c.col + ',' + c.row, c);
+  for (const b of document.querySelectorAll('#twinMode button')) b.classList.toggle('on', b.dataset.m === d.mode);
+  q('#twinLive').classList.toggle('sim', d.mode === 'sim');
+  q('#twinHint').textContent = d.mode === 'sim' ? 'or click a square in the 3D view'
+    : 'or click a square, then Navigate (real robot)';
+  if (scene) { paintReach(); buildLabels(); }
+}
+
+// ------------------------------------------------------------------ scene
+function material(rgb) {
+  const [r, g, b] = rgb, lum = (r + g + b) / 3;
+  let metalness = 0.2, roughness = 0.6;
+  if (lum > 0.6) { metalness = 0.85; roughness = 0.3; }           // aluminium, steel
+  else if (lum > 0.45) { metalness = 0.55; roughness = 0.42; }
+  else if (lum < 0.2) { metalness = 0.3; roughness = 0.5; }        // black parts, motors
+  if (r > 0.8 && g < 0.45) { metalness = 0.0; roughness = 0.42; }  // the orange printed gripper
+  if (g > r + 0.2) { metalness = 0.1; roughness = 0.55; }          // boards
+  return new THREE.MeshStandardMaterial({ color: new THREE.Color().setRGB(r, g, b), metalness, roughness,
+                                          flatShading: true, side: THREE.DoubleSide });
+}
+
+function textTexture(text, { color = '#fff', size = 64, weight = 700, bg = null, w = 128, h = 64 } = {}) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  if (bg) { g.fillStyle = bg; g.beginPath(); g.roundRect(2, 2, w - 4, h - 4, h / 2.4); g.fill(); }
+  g.fillStyle = color;
+  g.font = `${weight} ${size}px system-ui, -apple-system, Segoe UI, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, w / 2, h / 2 + 2);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+function fatLine(color, width, dashed = false, opacity = 1) {
+  const m = new LineMaterial({ color, linewidth: width, dashed, dashSize: 14, gapSize: 9, transparent: true,
+                               opacity, depthTest: true, worldUnits: false });
+  lineMats.push(m);
+  return m;
+}
+
+function build(bin) {
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  stage.prepend(renderer.domElement);
+
+  scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x101115, 4200, 11000);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.55;
+
+  camera = new THREE.PerspectiveCamera(32, 1, 10, 40000);
+  camera.up.set(0, 0, 1);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.09;
+  controls.minDistance = 150;
+  controls.maxDistance = 7000;
+  controls.maxPolarAngle = Math.PI * 0.56;
+  controls.addEventListener('start', () => { tween = null; });
+
+  // light: soft sky + a warm key light with shadows + a cool rim
+  scene.add(new THREE.HemisphereLight(0xe4ecff, 0x2b2119, 0.7));
+  const key = new THREE.DirectionalLight(0xfff3e6, 2.4);
+  key.position.set(1300, -1900, 2600);
+  key.target.position.set(300, -205, 0);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  Object.assign(key.shadow.camera, { left: -1100, right: 1100, top: 1100, bottom: -1100, near: 500, far: 6500 });
+  key.shadow.bias = -0.0003;
+  key.shadow.normalBias = 1.2;
+  scene.add(key, key.target);
+  const rim = new THREE.DirectionalLight(0x9db8ff, 0.8);
+  rim.position.set(-1500, 1600, 1200);
+  scene.add(rim);
+
+  // the machine: static frame + bridge / carriage / Z slide groups (meshes at the CAD pose)
+  for (const g of ['bridge', 'carriage', 'zslide']) {
+    groups[g] = new THREE.Group();
+    shown[g] = new THREE.Vector3();
+    scene.add(groups[g]);
+  }
+  const mats = new Map();
+  for (const m of meta.meshes) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bin, m.pos[0], m.pos[1]), 3));
+    geo.setIndex(new THREE.BufferAttribute(new Uint32Array(bin, m.idx[0], m.idx[1]), 1));
+    geo.computeBoundingSphere();
+    const k = m.color.join(',');
+    if (!mats.has(k)) mats.set(k, material(m.color));
+    const mesh = new THREE.Mesh(geo, mats.get(k));
+    mesh.castShadow = mesh.receiveShadow = true;
+    if (m.rig && meta.gripper) {                  // a moving gripper part: hang it on its pivot
+      const side = m.rig.slice(-1), kind = m.rig.slice(0, -1);
+      const pv = meta.gripper.pivots[kind === 'servo_gea' ? 'servo' : kind === 'crank' ? 'A' + side : kind === 'rocker' ? 'B' + side : null];
+      const holder = new THREE.Group();
+      if (pv) { holder.position.set(0, pv[0], pv[1]); mesh.position.set(0, -pv[0], -pv[1]); }
+      holder.add(mesh);
+      rig[m.rig] = holder;
+      groups.zslide.add(holder);
+    } else (groups[m.group] || scene).add(mesh);
+  }
+  const alu = material(meta.frame.color || [0.74, 0.75, 0.77]);
+  for (const b of meta.boxes) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...b.size), alu);
+    mesh.position.set(...b.centre);
+    mesh.castShadow = mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+
+  // mat (printed paper), table, floor
+  const loader = new THREE.TextureLoader();
+  const [x0, y0, x1, y1] = meta.mat.rect;
+  const matTex = loader.load('/twin/' + meta.mat.image);
+  matTex.colorSpace = THREE.SRGBColorSpace;
+  matTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  matPlane = new THREE.Mesh(new THREE.PlaneGeometry(x1 - x0, y1 - y0),
+                            new THREE.MeshStandardMaterial({ map: matTex, roughness: 0.92, metalness: 0 }));
+  matPlane.position.set((x0 + x1) / 2, -(y0 + y1) / 2, 0.1);
+  matPlane.receiveShadow = true;
+  scene.add(matPlane);
+  const [tx0, ty0, tx1, ty1] = meta.table;
+  const wood = new THREE.MeshStandardMaterial({ color: 0x6e4528, roughness: 0.62, metalness: 0.02 });
+  const top = new THREE.Mesh(new THREE.BoxGeometry(tx1 - tx0, ty1 - ty0, 28), wood);
+  top.position.set((tx0 + tx1) / 2, -(ty0 + ty1) / 2, -14.6);
+  top.castShadow = top.receiveShadow = true;
+  scene.add(top);
+  const legMat = new THREE.MeshStandardMaterial({ color: 0x2a2b2e, roughness: 0.5, metalness: 0.6 });
+  for (const x of [tx0 + 60, tx1 - 60]) for (const y of [ty0 + 60, ty1 - 60]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(50, 50, 730), legMat);
+    leg.position.set(x, -y, -28.6 - 365);
+    leg.castShadow = true;
+    scene.add(leg);
+  }
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(9000, 96),
+                               new THREE.MeshStandardMaterial({ color: 0x17181b, roughness: 0.96, metalness: 0 }));
+  floor.position.set(300, -205, -760);
+  floor.receiveShadow = true;
+  scene.add(floor);
+  const grid = new THREE.GridHelper(9000, 90, 0x2c3038, 0x1f2126);
+  grid.rotation.x = Math.PI / 2;
+  grid.position.set(300, -205, -759);
+  grid.material.transparent = true;
+  grid.material.opacity = 0.6;
+  scene.add(grid);
+
+  // gripper ArUco stickers ride on the Z slide
+  for (const mk of meta.markers) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(mk.corners.flat()), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]), 2));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.computeVertexNormals();
+    const tex = loader.load('/twin/' + mk.image);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.magFilter = THREE.NearestFilter;
+    groups.zslide.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide })));
+  }
+
+  buildLabels();
+  buildCamera();
+  buildBeacon();
+  buildMarkers();
+  new ResizeObserver(resize).observe(stage);
+  resize();
+}
+
+// file letters / rank numbers round the board, capture box numbers on hover
+function buildLabels() {
+  const names = [...cellInfo.values()];
+  if (!labelGroup) { labelGroup = new THREE.Group(); scene.add(labelGroup); }
+  for (const o of labelGroup.children) o.material.map.dispose();
+  labelGroup.clear();
+  const add = (text, x, y, color = '#c9c6bd', s = 17) => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: textTexture(text, { color, size: 52 }), depthWrite: false, transparent: true }));
+    sp.scale.set(s * 2, s, 1);
+    sp.position.set(x, -y, 3);
+    labelGroup.add(sp);
+  };
+  const edge = (pick, label) => {        // cells of one file / rank: put the label outside the board
+    const cs = names.filter(pick);
+    if (!cs.length) return;
+    for (const c of cs) {
+      const cx = (c.col + 0.5) * cell, cy = (c.row + 0.5) * cell;
+      const sameCol = cs.every(o => o.col === cs[0].col);
+      if (sameCol) add(label(c), c.col === 0 ? -14 : boardCols * cell + 14, cy);
+      else add(label(c), cx, c.row === 0 ? -14 : rows * cell + 14);
+    }
+  };
+  edge(c => /^[a-h]1$/.test(c.name), c => c.name[0]);
+  edge(c => /^a[1-8]$/.test(c.name), c => c.name[1]);
+}
+
+// the real camera: a small body and its field of view on the mat
+let fovGroup;
+function buildCamera() {
+  const c = meta.camera, M = new THREE.Matrix4().set(...c.matrix.flat());
+  const C = new THREE.Vector3().setFromMatrixPosition(M);
+  const R = new THREE.Matrix3().setFromMatrix4(M);
+  const f = c.fy, [W, H] = c.size;
+  const ray = (u, v) => {
+    const d = new THREE.Vector3((u - c.cx) / f, -(v - c.cy) / f, -1).applyMatrix3(R);
+    return C.clone().addScaledVector(d, -C.z / d.z);
+  };
+  const foot = [ray(0, 0), ray(W, 0), ray(W, H), ray(0, H)];
+  fovGroup = new THREE.Group();
+  const mat = fatLine(CAMBLUE, 1.4, false, 0.55);
+  for (const p of foot) {
+    const g = new LineGeometry(); g.setPositions([C.x, C.y, C.z, p.x, p.y, p.z + 0.5]);
+    fovGroup.add(new Line2(g, mat));
+  }
+  const g = new LineGeometry();
+  g.setPositions([...foot, foot[0]].flatMap(p => [p.x, p.y, 1.2]));
+  fovGroup.add(new Line2(g, fatLine(CAMBLUE, 2, false, 0.8)));
+  const shade = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(foot.map(p => new THREE.Vector2(p.x, p.y)))),
+                               new THREE.MeshBasicMaterial({ color: CAMBLUE, transparent: true, opacity: 0.05, depthWrite: false }));
+  shade.position.z = 0.9;
+  fovGroup.add(shade);
+  const body = new THREE.Group();
+  const shell = new THREE.Mesh(new THREE.BoxGeometry(70, 50, 40), new THREE.MeshStandardMaterial({ color: 0x1d2b44, roughness: 0.35, metalness: 0.6 }));
+  shell.position.z = 22;
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(13, 15, 16, 32), new THREE.MeshStandardMaterial({ color: 0x0b0c0f, roughness: 0.2, metalness: 0.8 }));
+  lens.rotation.x = Math.PI / 2;
+  const glass = new THREE.Mesh(new THREE.CircleGeometry(10, 32), new THREE.MeshBasicMaterial({ color: 0x3a6bd8 }));
+  glass.position.z = -8.1; glass.rotation.x = Math.PI;
+  body.add(shell, lens, glass);
+  body.position.copy(C);
+  body.quaternion.setFromRotationMatrix(M);
+  scene.add(body, fovGroup);
+  meta._cam = { C, M, foot, fovDeg: 2 * Math.atan(H / 2 / f) * 180 / Math.PI };
+}
+
+// beacon: a red beam from the jaw centre down to the mat, a dot at the jaws, a cross under them
+const beacon = {};
+function buildBeacon() {
+  const red = new THREE.MeshBasicMaterial({ color: RED });
+  const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 16);
+  beamGeo.rotateX(Math.PI / 2); beamGeo.translate(0, 0, 0.5);
+  beacon.beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.95 }));
+  beacon.beam.scale.set(1.3, 1.3, 1);
+  beacon.glow = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending }));
+  beacon.glow.scale.set(5, 5, 1);
+  beacon.dot = new THREE.Mesh(new THREE.SphereGeometry(4.5, 24, 16), red);
+  beacon.cross = new THREE.Group();
+  for (const [w, h] of [[46, 2.6], [2.6, 46]]) {
+    const b = new THREE.Mesh(new THREE.PlaneGeometry(w, h), red);
+    beacon.cross.add(b);
+  }
+  beacon.ring = new THREE.Mesh(new THREE.RingGeometry(9, 11.5, 48),
+                               new THREE.MeshBasicMaterial({ color: RED, transparent: true, opacity: 0.6, depthWrite: false }));
+  beacon.cross.add(beacon.ring);
+  scene.add(beacon.beam, beacon.glow, beacon.dot, beacon.cross);
+  beacon.base = new THREE.Vector3(...meta.beacon.jaw);
+}
+
+// target cell, hover cell, unreachable cells, path, trail
+const mark = {};
+function buildMarkers() {
+  const sq = (color, opacity) => new THREE.Mesh(new THREE.PlaneGeometry(cell, cell),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+  const outline = (color, w) => {
+    const g = new LineGeometry(), h = cell / 2;
+    g.setPositions([-h, -h, 0, h, -h, 0, h, h, 0, -h, h, 0, -h, -h, 0]);
+    return new Line2(g, fatLine(color, w, false, 0.95));
+  };
+  mark.hover = new THREE.Group();
+  mark.hover.add(sq(0xffffff, 0.1), outline(0xffffff, 1.5));
+  mark.hover.visible = false;
+  mark.target = new THREE.Group();
+  mark.target.add(sq(CYAN, 0.16), outline(CYAN, 2.5));
+  mark.tRing = new THREE.Mesh(new THREE.RingGeometry(17, 20, 64), new THREE.MeshBasicMaterial({ color: CYAN, transparent: true, opacity: 0.8, depthWrite: false }));
+  mark.target.add(mark.tRing);
+  mark.tLabel = new THREE.Sprite(new THREE.SpriteMaterial({ map: textTexture(''), depthWrite: false, depthTest: false, transparent: true }));
+  mark.tLabel.scale.set(56, 28, 1);
+  mark.tLabel.position.set(0, 0, 70);
+  mark.target.add(mark.tLabel);
+  mark.target.visible = false;
+  mark.reach = new THREE.Group();
+  scene.add(mark.hover, mark.target, mark.reach);
+  mark.path = new Line2(new LineGeometry(), fatLine(CYAN, 3, true, 0.95));
+  mark.path.visible = false;
+  mark.nodes = new THREE.Group();
+  mark.trail = new Line2(new LineGeometry(), new LineMaterial({ linewidth: 3, vertexColors: true, transparent: true, opacity: 0.95, worldUnits: false }));
+  lineMats.push(mark.trail.material);
+  mark.trail.visible = false;
+  scene.add(mark.path, mark.nodes, mark.trail);
+  paintReach();
+}
+
+function cellPos(col, row, z = 1.4) { return new THREE.Vector3((col + 0.5) * cell, -(row + 0.5) * cell, z); }
+
+function paintReach() {
+  if (!mark.reach) return;
+  mark.reach.clear();
+  const m = new THREE.MeshBasicMaterial({ color: 0xd03b3b, transparent: true, opacity: 0.22, depthWrite: false });
+  for (const c of cellInfo.values()) {
+    if (c.reach) continue;
+    const s = new THREE.Mesh(new THREE.PlaneGeometry(cell * 0.92, cell * 0.92), m);
+    s.position.copy(cellPos(c.col, c.row, 1.1));
+    mark.reach.add(s);
+  }
+}
+
+// ------------------------------------------------------------------ live pose
+let lastNavSeq = -1, trail = [], trailDirty = false;
+function connectPose() {
+  const es = new EventSource('/api/pose/events');
+  es.onmessage = e => {
+    const p = JSON.parse(e.data);
+    if (pose && p.mode !== pose.mode) { onModeChanged(p.mode); }
+    pose = p; poseAt = performance.now();
+    if (p.nav && p.nav.seq !== lastNavSeq) { lastNavSeq = p.nav.seq; showPlan(p.nav); }
+    if (p.jaw) addTrail(p.jaw);
+  };
+}
+
+function onModeChanged(mode) {
+  trail = []; trailDirty = true;
+  refreshInfo();
+  setPip();
+  window.dispatchEvent(new CustomEvent('twin-mode', { detail: { mode } }));
+}
+
+function addTrail(j) {
+  const last = trail[trail.length - 1];
+  if (last && Math.hypot(j[0] - last[0], j[1] - last[1], j[2] - last[2]) < 1.5) return;
+  trail.push(j);
+  if (trail.length > 900) trail.splice(0, trail.length - 900);
+  trailDirty = true;
+}
+
+function updateTrail() {
+  if (!trailDirty || !mark.trail) return;
+  trailDirty = false;
+  const on = q('#twinOptTrail').checked && trail.length > 1;
+  mark.trail.visible = on;
+  if (!on) return;
+  const pos = [], col = [], n = trail.length, c = new THREE.Color(AMBER), dark = new THREE.Color(0x3a2a14);
+  trail.forEach((p, i) => {
+    pos.push(p[0], -p[1], p[2]);
+    const k = Math.pow(i / (n - 1), 1.6);
+    const cc = dark.clone().lerp(c, k);
+    col.push(cc.r, cc.g, cc.b);
+  });
+  const g = new LineGeometry();
+  g.setPositions(pos); g.setColors(col);
+  mark.trail.geometry.dispose();
+  mark.trail.geometry = g;
+}
+
+function showPlan(nav) {
+  const has = nav.path && nav.path.length > 1;
+  mark.path.visible = has && q('#twinOptPath').checked;
+  mark.nodes.clear();
+  if (has) {
+    const g = new LineGeometry();
+    g.setPositions(nav.path.flatMap(p => [p[0], -p[1], p[2]]));
+    mark.path.geometry.dispose();
+    mark.path.geometry = g;
+    mark.path.computeLineDistances();
+    const m = new THREE.MeshBasicMaterial({ color: CYAN });
+    nav.path.forEach((p, i) => {
+      if (i === 0) return;
+      const s = new THREE.Mesh(new THREE.SphereGeometry(3.2, 16, 10), m);
+      s.position.copy(S(p));
+      mark.nodes.add(s);
+    });
+  }
+  mark.nodes.visible = mark.path.visible;
+  if (nav.cell) {
+    mark.target.visible = true;
+    mark.target.position.copy(cellPos(nav.cell[0], nav.cell[1]));
+    mark.tLabel.material.map.dispose();
+    mark.tLabel.material.map = textTexture(nav.target, { color: '#0b1a22', bg: '#39d6ff', size: 40, weight: 800 });
+    mark.tLabel.material.needsUpdate = true;
+  } else mark.target.visible = false;
+}
+
+// ------------------------------------------------------------------ per frame
+const tmp = new THREE.Vector3();
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
+  const live = pose && performance.now() - poseAt < 1500;
+  const lv = q('#twinLive');
+  lv.classList.toggle('on', !!live);
+  lv.textContent = !live ? 'NO SIGNAL' : pose.mode === 'sim' ? 'SIMULATED' : 'LIVE';
+  if (pose && pose.off) {
+    const k = 1 - Math.exp(-dt * 16);
+    for (const g of ['bridge', 'carriage', 'zslide']) {
+      shown[g].lerp(tmp.set(...pose.off[g]), shown.init ? k : 1);
+      groups[g].position.copy(shown[g]);
+    }
+    shown.init = true;
+  }
+  // gripper: ease the shown servo angle towards the reported one
+  if (meta?.gripper) {
+    const want = pose && pose.grip != null ? +pose.grip : 180;
+    gripShown = gripShown == null ? want : gripShown + (want - gripShown) * (1 - Math.exp(-dt * 10));
+    poseGripper(gripShown);
+  }
+  // beacon follows the shown Z slide
+  const jaw = beacon.base.clone().add(shown.zslide || tmp.set(0, 0, 0));
+  beacon.dot.position.copy(jaw);
+  beacon.beam.position.set(jaw.x, jaw.y, 0);
+  beacon.glow.position.copy(beacon.beam.position);
+  beacon.beam.scale.z = beacon.glow.scale.z = Math.max(1, jaw.z);
+  beacon.cross.position.set(jaw.x, jaw.y, 1.6);
+  beacon.ring.scale.setScalar(1 + 0.35 * (0.5 + 0.5 * Math.sin(t * 4)));
+  beacon.ring.material.opacity = 0.65 - 0.4 * (0.5 + 0.5 * Math.sin(t * 4));
+  if (mark.target.visible) {
+    const busy = pose?.nav?.busy;
+    mark.tRing.scale.setScalar(busy ? 1 + 0.25 * Math.sin(t * 6) : 1);
+    mark.tRing.rotation.z = t * 0.8;
+  }
+  updateTrail();
+  // camera moves
+  if (tween) {
+    const k = Math.min(1, (performance.now() - tween.t0) / tween.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    camera.position.lerpVectors(tween.fromEye, tween.eye, e);
+    controls.target.lerpVectors(tween.fromTarget, tween.target, e);
+    camera.fov = tween.fromFov + (tween.fov - tween.fromFov) * e;
+    camera.updateProjectionMatrix();
+    if (k >= 1) tween = null;
+  } else if (view === 'follow') {
+    if (followLast) {
+      const d = jaw.clone().sub(followLast);
+      camera.position.add(d); controls.target.add(d);
+    }
+  }
+  followLast = jaw.clone();
+  controls.update();
+  renderer.render(scene, camera);
+  if (t - (tick.hudAt || 0) > 0.1) { tick.hudAt = t; drawHud(jaw); }
+}
+
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  for (const m of lineMats) m.resolution.set(w, h);
+}
+
+function setView(v, instant = false) {
+  view = v;
+  for (const b of document.querySelectorAll('#twinViews button')) b.classList.toggle('on', b.dataset.v === v);
+  const ov = meta.overview, mid = new THREE.Vector3(300, -205, 40);
+  let eye, target, fov = 32;
+  if (v === 'iso') { eye = new THREE.Vector3(...ov.eye); target = new THREE.Vector3(...ov.target); }
+  else if (v === 'top') { eye = new THREE.Vector3(300, -215, 1900); target = mid.clone(); }
+  else if (v === 'cam') {
+    const { C, M, fovDeg } = meta._cam;
+    const dir = new THREE.Vector3(0, 0, -1).transformDirection(M);
+    eye = C.clone(); target = C.clone().addScaledVector(dir, -C.z / dir.z);
+    fov = fovDeg;
+  } else {                                   // follow: close behind the jaws
+    const jaw = followLast || mid;
+    target = jaw.clone(); eye = jaw.clone().add(new THREE.Vector3(420, -520, 360)); fov = 36;
+  }
+  tween = { t0: performance.now(), ms: instant ? 1 : 900, fromEye: camera.position.clone(), fromTarget: controls.target.clone(),
+            fromFov: camera.fov, eye, target, fov };
+}
+
+// ------------------------------------------------------------------ HUD
+const PH = { home: 'Home', lift: 'Lift', travel: 'Travel', lower: 'Lower', raise: 'Raise', done: 'Done' };
+function nameAt(col, row) { return cellInfo.get(col + ',' + row)?.name; }
+function drawHud(jaw) {
+  const p = pose;
+  if (!p) { hud.innerHTML = '<span class="k">Waiting for the robot…</span>'; return; }
+  const modeTxt = p.mode === 'sim' ? '3D simulator' : 'Real robot · ' + (p.port || '');
+  let over = '–', off = '';
+  if (p.over) {
+    const c = Math.floor(p.over[0] + 0.5), r = Math.floor(p.over[1] + 0.5);
+    if (c >= 0 && c < cols && r >= 0 && r < rows) {
+      over = nameAt(c, r) || `${c},${r}`;
+      if (p.jaw) {
+        const dx = p.jaw[0] - (c + 0.5) * cell, dy = p.jaw[1] - (r + 0.5) * cell;
+        off = `${Math.hypot(dx, dy).toFixed(1)} mm from its centre`;
+      }
+    } else over = 'off the mat';
+  }
+  const homed = p.homed === 7 ? '<span class="good">homed</span>' : '<span class="warn">not homed</span>';
+  const j = p.jaw ? p.jaw.map(v => v.toFixed(1)) : ['–', '–', '–'];
+  hud.innerHTML = `<div class="k">${modeTxt}</div>
+    <div class="row" style="gap:10px;margin-top:4px"><span class="cellname">${over}</span><span class="hint">${off}</span></div>
+    <div class="grid2">
+      <span class="k">State</span><span class="v">${p.state || '–'} · ${homed}${p.busy ? ' · <span class="warn">' + p.busy + '</span>' : ''}</span>
+      <span class="k">Jaws</span><span class="v">x ${j[0]}  y ${j[1]}  h ${j[2]} mm</span>
+      <span class="k">Steps</span><span class="v">${p.pos ? p.pos.join('  ') : '–'}</span>
+      <span class="k">Gripper</span><span class="v">${p.grip == null ? '–' : p.grip + '°'}${p.grip_on ? '' : ' (off)'}${p.grip != null && meta?.gripper ? ` · jaws ${gripRow(+p.grip)[9].toFixed(0)} mm` : ''}</span>
+    </div>${p.error ? `<div class="bad" style="margin-top:6px">${p.error}</div>` : ''}`;
+  const n = p.nav;
+  if (!n || n.seq === 0) {
+    navBox.innerHTML = `<div class="k">Navigation</div><div class="twin-msg">Pick a square: type it below or click it on the mat.</div>`;
+    return;
+  }
+  const order = ['lift', 'travel', ...(n.lower ? ['lower', 'raise'] : []), 'done'];
+  if (n.phase === 'home') order.unshift('home');
+  const at = order.indexOf(n.phase);
+  const chips = order.map((s, i) => {
+    let cls = '';
+    if (n.phase === 'error') cls = i === 0 ? 'err' : '';
+    else if (n.phase === 'done') cls = 'done';
+    else if (i < at) cls = 'done';
+    else if (i === at) cls = 'on';
+    return `<b class="${cls}">${PH[s]}</b>`;
+  }).join('');
+  const dt = ((n.t1 || Date.now() / 1000) - n.t0).toFixed(1);
+  let res = '';
+  if (n.result) {
+    const e = n.result.err_mm, cls = e < 1 ? 'good' : e < 3 ? 'warn' : 'bad';
+    res = ` · beacon <span class="${cls}">${e.toFixed(2)} mm</span> off centre (x ${n.result.err[0] >= 0 ? '+' : ''}${n.result.err[0].toFixed(2)}, y ${n.result.err[1] >= 0 ? '+' : ''}${n.result.err[1].toFixed(2)})`;
+  }
+  navBox.innerHTML = `<div class="k">Navigation → ${n.target} · steps ${n.steps.join(', ')} · ${dt} s</div>
+    <div class="twin-steps">${chips}</div>
+    <div class="twin-msg ${n.phase === 'error' ? 'bad' : ''}">${n.message}${res}</div>`;
+}
+
+// ------------------------------------------------------------------ picking
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function cellUnder(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObject(matPlane)[0];
+  if (!hit) return null;
+  const col = Math.floor(hit.point.x / cell), row = Math.floor(-hit.point.y / cell);
+  if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
+  return { col, row, x: ev.clientX - r.left, y: ev.clientY - r.top };
+}
+
+function wireUi() {
+  const el = renderer.domElement;
+  let down = null;
+  el.addEventListener('pointerdown', e => { down = { x: e.clientX, y: e.clientY }; });
+  el.addEventListener('pointermove', e => {
+    if (e.buttons) { tip.hidden = true; mark.hover.visible = false; return; }
+    const c = cellUnder(e);
+    stage.classList.toggle('pick', !!c);
+    mark.hover.visible = !!c;
+    tip.hidden = !c;
+    if (!c) return;
+    mark.hover.position.copy(cellPos(c.col, c.row, 1.3));
+    const ci = cellInfo.get(c.col + ',' + c.row);
+    tip.innerHTML = `${ci?.name || c.col + ',' + c.row}<small>${ci ? (ci.reach ? `x ${ci.steps[0]} · y ${ci.steps[1]}` : 'out of reach') : ''}</small>`;
+    tip.style.left = c.x + 'px'; tip.style.top = c.y + 'px';
+  });
+  el.addEventListener('pointerleave', () => { tip.hidden = true; mark.hover.visible = false; });
+  el.addEventListener('pointerup', e => {
+    if (!down || e.button !== 0 || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) return;
+    const c = cellUnder(e);
+    if (!c) return;
+    const name = nameAt(c.col, c.row) || `${c.col},${c.row}`;
+    q('#twinCell').value = name;
+    if (pose?.mode === 'sim') navigate(name);
+    else say(`${name} selected - press Navigate to move the real robot`, 2500);
+  });
+  q('#twinGo').onclick = () => navigate(q('#twinCell').value);
+  q('#twinCell').addEventListener('keydown', e => { if (e.key === 'Enter') navigate(q('#twinCell').value); });
+  q('#twinHome').onclick = () => fetch('/api/serial/send', { method: 'POST', body: 'home\n' })
+    .then(async r => { if (!r.ok) say(await r.text(), 3500); });
+  q('#twinTour').onclick = tour;
+  q('#twinClear').onclick = () => { trail = []; trailDirty = true; };
+  q('#twinOptPath').onchange = () => { mark.path.visible = mark.nodes.visible = q('#twinOptPath').checked && pose?.nav?.path?.length > 1; };
+  q('#twinOptTrail').onchange = () => { trailDirty = true; };
+  q('#twinOptFov').onchange = () => { fovGroup.visible = q('#twinOptFov').checked; };
+  q('#twinOptPip').onchange = setPip;
+  for (const b of document.querySelectorAll('#twinViews button')) b.onclick = () => setView(b.dataset.v);
+  for (const b of document.querySelectorAll('#twinMode button')) b.onclick = () => switchMode(b.dataset.m, b);
+  el.addEventListener('dblclick', () => setView(view));
+}
+
+async function navigate(cellName) {
+  cellName = String(cellName || '').trim();
+  if (!cellName) { say('Type a square (e4), a capture box (C0 … C31) or col,row'); return null; }
+  try {
+    const r = await fetch('/api/goto', { method: 'POST', body: JSON.stringify({ cell: cellName, lower: q('#twinLower').checked }) });
+    const d = await r.json();
+    if (!d.ok) { say(d.message, 4000); return null; }
+    showPlan(d.nav);
+    lastNavSeq = d.nav.seq;
+    return d.nav.seq;
+  } catch (e) { say('Navigate failed: ' + e.message, 4000); return null; }
+}
+
+async function tour() {
+  for (const sq of ['a1', 'h1', 'h8', 'a8']) {
+    const seq = await navigate(sq);
+    if (seq == null) return;
+    await new Promise(res => {
+      const w = setInterval(() => {
+        const n = pose?.nav;
+        if (n && n.seq === seq && !n.busy) { clearInterval(w); res(); }
+      }, 150);
+    });
+    if (pose.nav.phase === 'error') return;
+    await new Promise(r => setTimeout(r, 500));
+  }
+}
+
+async function switchMode(mode, btn) {
+  if (info?.mode === mode) return;
+  if (mode === 'real' && !confirm('Switch to the real robot? The dashboard and the game will drive the Arduino on USB.')) return;
+  btn.classList.add('wait');
+  try {
+    const r = await fetch('/api/mode', { method: 'POST', body: JSON.stringify({ mode }) });
+    const d = await r.json().catch(() => ({}));
+    if (!d.ok) say(mode === 'real' ? `Real robot not available: ${d.message || r.status}. Staying in the simulator.` : (d.message || 'Switch failed'), 5000);
+    else say(mode === 'sim' ? 'Simulator on: the 3D world simulator drives everything' : 'Real robot on: the 3D model follows the gantry live', 3000);
+  } catch (e) { say('Switch failed: ' + e.message, 4000); }
+  btn.classList.remove('wait');
+  await refreshInfo();
+}
+
+function setPip() {
+  const on = q('#twinOptPip').checked;
+  pip.hidden = !on;
+  const src = on ? '/raw.mjpg?twin=' + (info?.mode || '') : '';
+  if (pip.dataset.src !== src) { pip.dataset.src = src; pip.src = src || ''; if (!src) pip.removeAttribute('src'); }
+}
 </script>
 </body>
 </html>

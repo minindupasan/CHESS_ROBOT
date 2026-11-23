@@ -19,6 +19,10 @@ import config
 
 STATUS_FIELDS = 16
 
+# Board calibration keys stored on the Uno (firmware 1.13 "cal") and their value counts.
+CAL_KEYS = {"a1": 2, "h8": 2, "file": 2, "rank": 2, "along": 1,
+            "ztravel": 1, "zpick": 1, "park": 2, "spm": 3}
+
 
 class GantryError(Exception):
     pass
@@ -35,16 +39,24 @@ def find_port():
 
 
 class GantryLink:
-    def __init__(self, port=None, simulate=False):
+    def __init__(self, port=None, simulate=False, sim_class=None, fallback=True):
+        """sim_class: simulator to use instead of SimGantry (called with the line callback),
+        e.g. sim/world.py's WorldGantry, which also drives a rendered camera.
+        fallback=False: raise GantryError instead of starting a simulator when no board opens."""
         self.lock = threading.Lock()        # one writer at a time
         self.subscribers = set()
         self.replay = {}                    # @BOOT / @C lines, replayed to new dashboard clients
         self.waiters = set()
         self.status = None                  # last parsed @S line
         self.boot = ""
+        self.board_cal = {}                 # last full "cal" listing from the Uno
+        self.board_cal_seen = False         # a listing arrived (at boot or after "cal")
+        self.on_cal = None                  # called with board_cal after every listing
+        self._cal_rows = {}
         self.busy_reason = None             # set while the game loop is driving the robot
         self.ser = None
         self.sim = None
+        self.closed = False
 
         port = None if simulate else (port or find_port())
         if port:
@@ -57,18 +69,23 @@ class GantryLink:
             except Exception as e:
                 print(f"[Gantry] Could not open {port} ({e}). Using the simulator.")
                 self.ser = None
+        if self.ser is None and not simulate and not fallback:
+            raise GantryError(f"no Arduino found ({port or 'no serial port'})")
         if self.ser is None:
             self.port = "simulator"
-            self.sim = SimGantry(self._on_line)
-            print("[Gantry] No board found - running the built-in simulator.")
+            self.sim = (sim_class or SimGantry)(self._on_line)
+            print("[Gantry] " + ("Running the 3D world simulator." if sim_class else
+                                 "No board found - running the built-in simulator."))
 
     # ---------- incoming ----------
     def _read_loop(self):
         buf = b""
-        while True:
+        while not self.closed:
             try:
                 chunk = self.ser.read(256)
             except Exception as e:
+                if self.closed:
+                    break
                 print(f"[Gantry] Serial read error: {e}")
                 time.sleep(1)
                 continue
@@ -77,18 +94,23 @@ class GantryLink:
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
-                self._on_line(raw.decode(errors="replace").rstrip("\r"))
+                try:
+                    self._on_line(raw.decode(errors="replace").rstrip("\r"))
+                except Exception as e:          # a garbled line must never stop the reader
+                    print(f"[Gantry] skipped a bad line ({e})")
 
     def _on_line(self, line):
         if not line:
             return
         if line.startswith("@S "):
             p = line.split()
-            if len(p) >= STATUS_FIELDS:
+            if len(p) >= STATUS_FIELDS and all(v.lstrip("-").isdigit() for v in p[2:13]):
                 n = [int(v) for v in p[2:13]]
                 self.status = {
-                    "state": p[1], "pos": n[0:3], "tgt": n[3:6],
+                    "state": p[1], "pos": n[0:3], "tgt": n[3:6], "vel": n[6:9],
                     "lim": n[9], "homed": n[10], "en": p[15] == "1",
+                    "grip": int(p[13]) if p[13].lstrip("-").isdigit() else None,
+                    "grip_on": p[14] == "1",
                 }
         else:
             if line.startswith("@BOOT"):
@@ -96,6 +118,21 @@ class GantryLink:
                 self.replay = {"BOOT": line}
             elif line.startswith("@C "):
                 self.replay[line[3]] = line
+            elif line.startswith("@CAL "):
+                p = line.split()
+                if p[1] in ("ok", "none"):
+                    self.board_cal, self._cal_rows = self._cal_rows, {}
+                    self.board_cal_seen = True
+                    if self.on_cal:
+                        try:
+                            self.on_cal(dict(self.board_cal))
+                        except Exception as e:
+                            print(f"[Gantry] calibration hook failed: {e}")
+                elif len(p) >= 3:
+                    try:
+                        self._cal_rows[p[1]] = [float(v) for v in p[2:]]
+                    except ValueError:
+                        pass
         for w in list(self.waiters):
             w(line)
         for q in list(self.subscribers):
@@ -103,6 +140,17 @@ class GantryLink:
                 q.put_nowait(line)
             except queue.Full:
                 pass
+
+    def close(self):
+        """Lets go of the serial port (or stops the simulator)."""
+        self.closed = True
+        if self.ser is not None:
+            try:
+                self.ser.close()
+            except Exception:
+                pass
+        if self.sim is not None:
+            self.sim.alive = False
 
     def subscribe(self):
         q = queue.Queue(maxsize=2000)
@@ -116,6 +164,8 @@ class GantryLink:
     def send(self, text):
         """Writes raw text (include the newline). '!' alone is the real-time e-stop."""
         with self.lock:
+            if self.closed:
+                raise GantryError("link closed")
             if self.sim:
                 self.sim.receive(text)
             else:
@@ -164,6 +214,37 @@ class GantryLink:
         done, box, w = self._wait(pred, timeout)
         self.send(text + "\n")
         return self._finish(done, box, w, timeout, f"@OK {text}")
+
+    def read_cal(self, timeout=3.0):
+        """Asks the Uno for its stored board calibration: {key: [floats]} ({} if none set).
+        Raises GantryError on firmware older than 1.13 (it answers 'unknown command')."""
+        def pred(line):
+            if line.startswith("@CAL ok") or line.startswith("@CAL none"):
+                return True
+            if line.startswith("@ERR"):
+                raise GantryError(f"'cal' rejected: {line[5:]} (firmware older than 1.13?)")
+            return False
+        self._cal_rows = {}
+        done, box, w = self._wait(pred, timeout)
+        self.send("cal\n")
+        self._finish(done, box, w, timeout, "@CAL ok")
+        time.sleep(0.05)                    # let _on_line swap the rows in
+        return dict(self.board_cal)
+
+    def write_cal(self, values):
+        """Stores {key: [values]} on the Uno, saves it to EEPROM and reads it back.
+        Sends one command at a time and raises GantryError if the read-back differs."""
+        for k, v in values.items():
+            if k not in CAL_KEYS or len(v) != CAL_KEYS[k]:
+                raise GantryError(f"bad calibration entry {k} {v}")
+            self.cmd("cal set " + k + " " + " ".join(f"{float(x):.4f}" for x in v))
+        self.cmd("cal save")
+        back = self.read_cal()
+        for k, v in values.items():
+            got = back.get(k)
+            if not got or any(abs(a - b) > 1e-3 * max(1.0, abs(a)) for a, b in zip(v, got)):
+                raise GantryError(f"calibration read-back mismatch for {k}: sent {v}, Uno has {got}")
+        return back
 
     def wait_idle(self, timeout=120.0):
         """Waits for an @S IDLE line with every axis on its target."""
@@ -220,13 +301,15 @@ class SimGantry:
         self.status_now = False
         self.last_status = 0.0
         self.buf = ""
+        self.cal = {}                       # stands in for the Uno's EEPROM calibration block
         self.q = queue.Queue()
+        self.alive = True
         threading.Thread(target=self._run, daemon=True).start()
 
     def defaults(self):
         self.ax = [dict(speed=1000, accel=2000, hspeed=500, travel=0, backoff=200,
                         hdir=-1, inv=0, nc=0, home=1) for _ in range(3)]
-        self.g = dict(open=90, close=30, speed=180)
+        self.g = dict(open=180, close=0, speed=180)
 
     def receive(self, text):
         self.q.put(text)
@@ -264,15 +347,24 @@ class SimGantry:
                      f"{c['hdir']} {c['inv']} {c['nc']} {c['home']}")
         self.out(f"@C G {self.g['open']} {self.g['close']} {self.g['speed']}")
 
+    def print_cal(self):
+        for k in CAL_KEYS:
+            if k in self.cal:
+                self.out("@CAL " + k + " " + " ".join(f"{v:.4f}" for v in self.cal[k]))
+        self.out("@CAL ok" if self.cal else "@CAL none")
+
     def print_status(self):
         st = "ALARM" if self.alarm else "HOME" if self.homing else "RUN" if self.busy() else "IDLE"
         p = [int(round(v)) for v in self.pos]
         t = [int(round(v)) for v in self.tgt]
         v = [int(round(x)) for x in self.vel]
         lim = sum(1 << i for i in range(3) if self.pos[i] <= 0)
+        lim |= (lim & 7) << 5   # every simulated switch is at the - end
+        if lim & 1:
+            lim |= 8 | 16   # both X motor switches
         hom = sum(1 << i for i in range(3) if self.homed[i])
         self.out(f"@S {st} {p[0]} {p[1]} {p[2]} {t[0]} {t[1]} {t[2]} {v[0]} {v[1]} {v[2]} "
-                 f"{lim} {hom} {int(round(self.grip_pos))} {int(self.grip_on)} {int(self.drivers)}")
+                 f"{lim} {hom} {int(round(self.grip_pos))} {int(self.grip_on)} {int(self.drivers)} 0")
 
     def estop(self):
         for i in range(3):
@@ -390,6 +482,20 @@ class SimGantry:
             self.defaults(); self.print_cfg(); self.ok(c)
         elif c in ("status", "?"):
             self.status_now = True
+        elif c == "cal":
+            if len(tok) == 1:
+                self.print_cal(); self.ok(c)
+            elif tok[1] in ("save",):
+                self.ok(c)
+            elif tok[1] == "clear":
+                self.cal = {}; self.ok(c)
+            elif tok[1] == "set" and len(tok) >= 3 and tok[2] in CAL_KEYS:
+                if len(tok) != 3 + CAL_KEYS[tok[2]]:
+                    self.err("cal set: wrong number of values"); return
+                self.cal[tok[2]] = [float(v) for v in tok[3:]]
+                self.ok(c)
+            else:
+                self.err("usage: cal | cal set <key> <v..> | cal save | cal clear")
         else:
             self.err("unknown command - type help")
 
@@ -432,8 +538,9 @@ class SimGantry:
         time.sleep(0.3)
         self.out("@BOOT ChessBot-SIM-PY 1.0")
         self.print_cfg()
+        self.print_cal()
         last = time.time()
-        while True:
+        while self.alive:
             try:
                 while True:
                     text = self.q.get_nowait()
