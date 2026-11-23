@@ -28,7 +28,8 @@ from gantry import GantryError, GantryLink
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(HERE, "sim_out", "web")
 SIM_CAL_FILE = os.path.join(HERE, "sim_out", "gantry_motor_calibration.json")
-PICK_H = 15.0             # jaw height above the mat at zPick (what the touch-off sets)
+PICK_H = 20.0             # jaw height above the mat at zPick (what the touch-off sets); the bottom
+                          # switch stops the jaw point at 17.7 mm (closed tips 10 mm above the mat)
 FILES = "abcdefgh"
 
 

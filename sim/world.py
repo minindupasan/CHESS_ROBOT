@@ -160,6 +160,33 @@ class World:
             self._rig = (V, F, gr.rig(V, F))
         return self._rig
 
+    def gripper_travel(self):
+        """Crank angles (deg) of the left gear-arm at servo 180 (widest open) and servo 0 (jaws
+        nearly touching, closed_gap_mm apart)."""
+        if getattr(self, "_travel", None) is None:
+            from sim import gripper_rig as gr
+            _, _, rg = self.gripper_rig()
+            phis = np.arange(-60.0, 39.01, 0.25)
+            gaps = np.array([gr.gap(rg, p) for p in phis])
+            grip = self.cfg["model"]["gripper"]
+            self._travel = (float(phis[np.argmax(gaps)]),
+                            float(phis[np.argmin(np.abs(gaps - grip.get("closed_gap_mm", 3.0)))]))
+        return self._travel
+
+    def closed_drop(self):
+        """How far (mm) the finger tips sit below the jaw point (finger_cad) with the jaws closed."""
+        if "gripper" not in self.cfg["model"]:
+            return 0.0
+        from sim import gripper_rig as gr
+        _, _, rg = self.gripper_rig()
+        r = gr.solve_side(rg["sides"]["L"], self.gripper_travel()[1])
+        return max(0.0, -(r["C"][1] - r["C0"][1]))
+
+    def bottom_jaw_h(self):
+        """Jaw point height (mm) with the Z slide on the bottom switch: the closed jaws' tips are
+        then z_bottom_clearance above the mat."""
+        return self.cfg["truth"]["z_bottom_clearance"] + self.closed_drop()
+
     def _add_gripper(self, grip, shift, out, meta):
         from sim import gripper_rig as gr
         V, F, rg = self.gripper_rig()
@@ -172,10 +199,7 @@ class World:
                                     "color": col, "rig": None if part["role"] == "base" else part["role"]})
         # servo angle (deg, 180 open .. 0 closed) -> crank angle of the left gear-arm: linear over
         # the linkage's useful travel, from nearly touching jaws to the widest opening
-        phis = np.arange(-60.0, 39.01, 0.25)
-        gaps = np.array([gr.gap(rg, p) for p in phis])
-        p_open = float(phis[np.argmax(gaps)])
-        p_close = float(phis[np.argmin(np.abs(gaps - grip.get("closed_gap_mm", 3.0)))])
+        p_open, p_close = self.gripper_travel()
         to_b = lambda p: [float(p[0] + shift[1]), float(p[1] + shift[2])]          # CAD (y, z) -> scene
         table = []
         for s in range(0, 181, 3):
@@ -205,7 +229,7 @@ class World:
         if clr is not None:
             # lead screw, rods and the Z- limit mount reach down so that, with the Z slide on the
             # bottom switch (as in the CAD), the jaw tips are `clr` mm above the mat
-            sz["by"] = -(self.finger_h(self.cad_pose[2]) - clr)
+            sz["by"] = -(self.finger_h(self.cad_pose[2]) - self.bottom_jaw_h())
         shift = self.cad_shift()
         grip = md.get("gripper")
         out, meta = {}, {"objects": []}
@@ -233,6 +257,12 @@ class World:
                 side = (V[:, i] > split) if above else (V[:, i] < split)
                 whole = (centre[i] > split) if above else (centre[i] < split)
                 V[side if long_member else np.full(len(V), whole), i] += by
+            stop = sz.get("screw_stop")
+            if g == "carriage" and stop and name.startswith(stop["part"]):
+                # the lead screw only has to reach the T8 nut with the slide on the bottom
+                # switch; any longer and its end hangs over the servo's top (ID 6) at Z home
+                nut = next(np.float64(e["bbox"]) for e in info if e["name"].strip().startswith(stop["nut"]))
+                V[:, 2] = np.maximum(V[:, 2], nut[2] + sz["by"])
             V += self.T_static if g == "static" else shift
             if grip is not None and name.startswith("Gripper v1"):
                 # the printed linkage comes from the STL; only the servo is kept from the CAD
@@ -242,6 +272,8 @@ class World:
                 if not len(F):
                     continue
                 V = V + np.float64(grip.get("servo_move", [0, 0, 0]))     # follows the gripper
+                if grip.get("servo_turn"):                                # (turned in the CAD frame)
+                    V = _move(V - shift, grip["servo_turn"]) + shift
                 name, g = "Servo MG996R", "zslide"
             key = "o%03d" % len(meta["objects"])
             out[key + "_v"], out[key + "_f"] = V.astype(np.float32), F
@@ -398,7 +430,7 @@ class WorldGantry(SimGantry):
         # switch positions, physical steps: (axis, end, place)
         z_bottom = t.get("z_plus_switch", t["z_low_end"] + 500)
         if t.get("z_bottom_clearance") is not None:      # the bottom switch: jaws that far above the mat
-            z_bottom = (t["finger_h_at_z0"] - t["z_bottom_clearance"]) * world.z_spm
+            z_bottom = (t["finger_h_at_z0"] - world.bottom_jaw_h()) * world.z_spm
         self.switches = [(0, 1, t["x_switch"]), (1, -1, t["y_minus_switch"]), (1, 1, t["y_plus_switch"]),
                          (2, -1, t["z_switch"]), (2, 1, z_bottom)]
         self.off = [0.0, 0.0, 0.0]               # physical = commanded + off (fixed by homing)

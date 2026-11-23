@@ -8,9 +8,9 @@
   ],
   "_pose": "OpenCV pose of the mat (x, y, z = -h) in the camera, fitted to vision_snapshots/new_frame.png from the four corner markers",
   "rvec": [
-   -0.7910844574047775,
-   0.07029346366527715,
-   -2.88137862411361
+   -0.7910844574047772,
+   0.07029346366527622,
+   -2.881378624113611
   ],
   "tvec": [
    255.7247393230615,
@@ -90,7 +90,7 @@
   "finger_h_at_z0": 134.0,
   "z_plus_switch": 13900,
   "z_bottom_clearance": 10.0,
-  "_z_bottom_clearance": "mm between the jaw tips and the mat with the Z slide on the bottom (Z- mount) switch; sets the Z+ switch place and how far the lead screw, rods and Z- limit mount reach down"
+  "_z_bottom_clearance": "mm between the closed jaws' tips and the mat with the Z slide on the bottom (Z- mount) switch; sets that switch's place and how far the lead screw, rods and Z- limit mount reach down"
  },
  "firmware": {
   "_about": "Axis settings the simulated Uno boots with (as on the real one: X homes at its + end, Y and Z at -).",
@@ -416,7 +416,12 @@
   "_stretch_z": "Carriage parts below split (CAD z) are moved down by 'by' (Z rods and lead screw stretch): the real Z column is longer than the CAD one.",
   "stretch_z": {
    "split": -150,
-   "by": -130
+   "by": -130,
+   "screw_stop": {
+    "part": "LEAD SCREW",
+    "nut": "T8 nut"
+   },
+   "_screw_stop": "the lead screw ends at the T8 nut's bottom with the Z slide on the bottom switch (does not hang over the servo top at Z home)"
   },
   "_finger_cad": "Jaw centre in the CAD (midway between the two finger tips, at their bottom): the point that must land on a square's centre. The markers' offsets are measured from it.",
   "gripper": {
@@ -489,7 +494,7 @@
     "offset": [
      -27.2,
      -3.67,
-     106.6
+     107.4
     ],
     "x_axis": [
      1,

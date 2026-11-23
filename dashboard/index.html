@@ -1770,6 +1770,20 @@ function drawBoard() {
       ctx.strokeStyle = k === 32 - onBoard ? '#fab219' : '#383835';
       ctx.strokeRect(...rc);
     }
+    // box numbers (C0 … C31, as the 3D view and "Go to" name them)
+    const boxPx = Math.min(...cellRect(captureSlot(0)).slice(2));
+    if (boxPx > 16) {
+      ctx.font = `600 ${Math.max(9, Math.min(13, boxPx * 0.3))}px system-ui`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let k = 0; k < 32; k++) {
+        const [px, py] = S(...captureSlot(k));
+        ctx.fillStyle = k === 32 - onBoard ? '#fab219' : '#6f6d67';
+        ctx.fillText('C' + k, px, py);
+      }
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+    }
   }
   // labels
   const sqPx = Math.abs(view.scale * (Math.hypot(v.file[0] / settings.spm[0], v.file[1] / settings.spm[1])));
@@ -3375,6 +3389,10 @@ function buildLabels() {
   };
   edge(c => /^[a-h]1$/.test(c.name), c => c.name[0]);
   edge(c => /^a[1-8]$/.test(c.name), c => c.name[1]);
+  // capture boxes: their numbers on the mat (C0 … C31)
+  for (const c of names) {
+    if (/^C\d+$/.test(c.name)) add(c.name, (c.col + 0.5) * cell, (c.row + 0.5) * cell, '#8f8c84', 12);
+  }
 }
 
 // the real camera: a small body and its field of view on the mat

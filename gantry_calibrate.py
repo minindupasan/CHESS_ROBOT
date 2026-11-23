@@ -1513,7 +1513,7 @@ def offer_save(args, game, link=None):
         print(f"Could not write the Uno ({e}). Saved to gantry_calibration.json only - flash firmware 1.13.")
 
 
-def sim_touch_off(world, g, m, sq, rot, state, pick_h=15.0):
+def sim_touch_off(world, g, m, sq, rot, state, pick_h=20.0):
     """The simulator's touch-off: a perfect operator puts the jaws on the square's centre
     (from the simulator's truth) and lowers them to pick_h mm above the mat."""
     col, row = square_to_cell(FILES.index(sq[0]), int(sq[1]) - 1, rot)
