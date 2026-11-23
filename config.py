@@ -25,9 +25,25 @@ SERIAL_PORT = None
 SERIAL_BAUDRATE = 115200     # must match the firmware
 
 # ==================== STOCKFISH ENGINE CONFIG ====================
-STOCKFISH_PATH = shutil.which("stockfish") or "/usr/games/stockfish"   # apt / brew install stockfish
+def _find_stockfish():
+    # PATH first, then the usual install spots (a server started from an IDE often has no /opt/homebrew/bin on PATH)
+    for p in (shutil.which("stockfish"), "/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish",
+              "/usr/games/stockfish", "/usr/bin/stockfish"):
+        if p and __import__("os").path.exists(p):
+            return p
+    return "/usr/games/stockfish"
+
+
+STOCKFISH_PATH = _find_stockfish()   # apt / brew install stockfish
 ENGINE_SKILL_LEVEL = 10      # 0 (easy) to 20 (grandmaster)
 ENGINE_THINK_TIME = 1.0      # Seconds to think per move
 
 # ==================== WEB DASHBOARD CONFIG ====================
 WEB_PORT = 5000
+
+
+# ==================== GAME FLOW ====================
+# True: nobody touches the pieces - the player taps a move on screen and the robot
+# picks and places it, then plays its own reply. False: the player moves on the mat
+# and the camera works out which move it was.
+ROBOT_MOVES_PLAYER = True

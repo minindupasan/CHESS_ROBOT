@@ -38,14 +38,19 @@ import chess
 from grid_mask import GridMask, save_corners, load_corners, load_rotation, COLS, ROWS, BOARD_COLS
 from board_vision import find_board, OccupancyModel, rotations_for, A1_CORNER
 from piece_tracker import PieceTracker
+import config
 from chess_engine import ChessGame
 from arm_kinematics import ArmKinematics, follow_uno_calibration, load_calibration, save_calibration
 from gantry import GantryLink, GantryError
 from twin import Twin, SimFeed, WEB_DIR
+from calib_runner import CalibRunner, aruco_detect, aruco_draw
 
 PORT = 8080
 HERE = os.path.dirname(os.path.abspath(__file__))
-DASHBOARD = os.path.join(HERE, "dashboard", "index.html")
+DASHBOARD = os.path.join(HERE, "dashboard", "index.html")     # the old all-in-one dashboard, at /legacy
+WEBAPP = os.path.join(HERE, "webapp")                           # CSE Chess: player at /, admin panel at /admin
+STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+                ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}
 
 # Force unbuffered stdout
 sys.stdout.reconfigure(line_buffering=True)
@@ -87,6 +92,22 @@ engine = None
 arm = None
 gantry = None
 twin = None                # twin.Twin: sim / real mode, 3D pose, cell navigation
+calib = CalibRunner()      # gantry_calibrate.py, run from the admin panel
+server_port = [PORT]
+
+
+def aruco_calib_file():
+    if twin is not None and twin.mode == "sim":
+        from sim import world as sw
+        return os.path.join(sw.ROOT, twin.world.cfg["camera"]["calib"])
+    return os.path.join(HERE, "camera_calib.npz")
+
+
+def busy_why():
+    """Why manual commands are refused right now (None = free)."""
+    if calib.running:
+        return "the gantry calibration is running"
+    return gantry.busy_reason
 camera_gen = [0]           # bumped when the camera source changes (mode switch)
 latest_warped = [None]
 camera_enabled = [True]
@@ -319,6 +340,7 @@ def game_loop():
 
 def play_game(gen):
     engine.board.reset()
+    engine.last_eval = None
     state["move_log"] = []
     state["engine_move"] = None
     state["arm_waypoints"] = []
@@ -337,15 +359,20 @@ def play_game(gen):
 
     # Main game loop
     while not engine.is_game_over():
-        if engine.is_player_turn(chess.WHITE):
+        if state.get("game_mode") == "pvp" or engine.is_player_turn(chess.WHITE):
             human_turn(gen)
         else:
             engine_turn(gen)
 
 
+ROBOT_MOVES_PLAYER = getattr(config, "ROBOT_MOVES_PLAYER", True)
+
+
 def human_turn(gen):
+    side = "White" if engine.board.turn == chess.WHITE else "Black"
     state["phase"] = "WAITING_HUMAN"
     state["status_text"] = engine.get_status_text() + (
+        " Pick your move on screen - the robot moves the piece." if ROBOT_MOVES_PLAYER else
         " Move a piece, then press '✅ I moved'." if has_camera() else " Make your move, then type it below (e.g. e2e4).")
     state["top_candidates"] = []
     state["detected_uci"] = ""
@@ -358,7 +385,7 @@ def human_turn(gen):
 
     # Analyse the board change
     candidates = []
-    if confirmed_move_uci[0] is None and has_camera() and tracker.baseline is not None:
+    if confirmed_move_uci[0] is None and has_camera() and tracker.baseline is not None and not ROBOT_MOVES_PLAYER:
         state["phase"] = "DETECTING"
         state["status_text"] = "Analyzing board changes..."
         time.sleep(1.5)  # let the board fully stabilize
@@ -406,12 +433,19 @@ def human_turn(gen):
         break
 
     san_applied = engine.board.san(chosen_move)
+    waypoints = arm.generate_move_trajectory(engine.board, chosen_move) if ROBOT_MOVES_PLAYER else None
+    if waypoints:
+        # the robot moves the player's piece too: plan before the move is on the board
+        state["arm_waypoints"], state["arm_step"], state["arm_side"] = waypoints, 0, side
+        state["phase"] = "ARM_MOVING"
     engine.board.push(chosen_move)
     state["move_log"].append({
         "turn": len(state["move_log"]) + 1,
-        "uci": chosen_move.uci(), "san": san_applied, "side": "White"
+        "uci": chosen_move.uci(), "san": san_applied, "side": side
     })
     print(f"[Game] Human confirmed: {san_applied} ({chosen_move.uci()})")
+    if waypoints:
+        run_arm(waypoints, san_applied, gen)
     # Update baseline
     if has_camera():
         tracker.set_baseline(latest_warped[0])
@@ -438,6 +472,8 @@ def engine_turn(gen):
     waypoints = arm.generate_move_trajectory(engine.board, best_move)
     state["arm_waypoints"] = waypoints
     state["arm_step"] = 0
+    state["arm_side"] = "Black"
+    state["phase"] = "ARM_MOVING"
 
     ok, san_applied = engine.apply_move(best_move)
     if ok:
@@ -448,7 +484,7 @@ def engine_turn(gen):
 
     run_arm(waypoints, san, gen)
 
-    if not has_camera():
+    if not has_camera() or ROBOT_MOVES_PLAYER:
         return
     # Wait for re-baseline after engine move
     time.sleep(1)
@@ -461,6 +497,12 @@ def run_arm(waypoints, san, gen):
     """Plays the waypoints on the gantry. On a failure, waits for Resume or Done-by-hand."""
     start = 0
     while True:
+        if calib.running:
+            # never share the gantry with the calibration: hold the move until it is over
+            state["phase"] = "ARM_WAITING"
+            state["status_text"] = f"Robot will play {san} once the gantry calibration finishes."
+            print(f"[Game] {san} waits for the gantry calibration")
+            wait_while(lambda: calib.running, gen)
         state["phase"] = "ARM_MOVING"
         state["status_text"] = f"Robot playing {san}..."
         gantry.busy_reason = f"the robot is playing {san}"
@@ -499,13 +541,28 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
 
-        if u.path in ("/", "/index.html"):
-            with open(DASHBOARD, "rb") as f:
-                self._send(200, "text/html; charset=utf-8", f.read())
+        if u.path in ("/", "/index.html", "/play"):
+            self._file(os.path.join(WEBAPP, "index.html"), "text/html; charset=utf-8")
+
+        elif u.path in ("/admin", "/admin/"):
+            self._file(os.path.join(WEBAPP, "admin.html"), "text/html; charset=utf-8")
+
+        elif u.path == "/legacy":
+            self._file(DASHBOARD, "text/html; charset=utf-8")
+
+        elif u.path.startswith("/static/"):
+            name = u.path[len("/static/"):]
+            ext = os.path.splitext(name)[1]
+            if "/" in name or name.startswith(".") or ext not in STATIC_TYPES:
+                self._send(404, "text/plain", b"not found")
+            else:
+                self._file(os.path.join(WEBAPP, "static", name), STATIC_TYPES[ext])
 
         elif u.path == "/api/state":
             board = engine.board if engine else chess.Board()
             last = board.move_stack[-1].uci() if board.move_stack else None
+            king = board.king(board.turn) if board.is_check() else None
+            your_turn = state["phase"] in ("WAITING_HUMAN", "CONFIRM")
             body = json.dumps({
                 "phase": state["phase"],
                 "status": state["status_text"],
@@ -516,13 +573,22 @@ class Handler(BaseHTTPRequestHandler):
                 "turn": "White" if board.turn == chess.WHITE else "Black",
                 "last_move": last,
                 "moves": state["move_log"],
+                "legal": [m.uci() for m in board.legal_moves] if your_turn else [],
+                "check": chess.square_name(king) if king is not None else None,
+                "eval": engine.last_eval if engine else None,
+                "result": board.result() if board.is_game_over() else None,
+                "outcome": engine.get_status_text() if engine and board.is_game_over() else None,
                 "detected": state["detected_uci"],
                 "engine_move": state["engine_move"],
-                "engine": "stockfish" if engine and engine.engine else "fallback (first legal move)",
+                "engine": "stockfish" if engine and engine.engine else "built-in (Stockfish not found)",
                 "candidates": state["top_candidates"],
                 "waypoints": state["arm_waypoints"],
                 "arm_step": state["arm_step"],
-                "gantry": gantry.info(),
+                "arm_side": state.get("arm_side"),
+                "robot_moves_player": ROBOT_MOVES_PLAYER,
+                "game_mode": state.get("game_mode", "pvc"),
+                "gantry": dict(gantry.info(), busy=busy_why()),
+                "calibrating": calib.running,
                 "mode": twin.mode if twin else None,
                 "vision": {
                     "rotation": rotation[0], "a1": A1_CORNER[rotation[0]],
@@ -532,7 +598,16 @@ class Handler(BaseHTTPRequestHandler):
             })
             self._send(200, "application/json", body.encode())
 
+        elif calib.running and u.path in ("/api/capture_baseline", "/api/human_moved", "/api/confirm_move",
+                                          "/api/new_game", "/api/arm_resume", "/api/arm_skip"):
+            # the gantry calibration owns the robot and the board: no game moves until it is done
+            self._send(409, "text/plain", b"busy - the gantry calibration is running; moves wait until it finishes")
+
         elif u.path == "/api/capture_baseline":
+            m = q.get("mode", [None])[0]
+            if m in ("pvp", "pvc") and state["phase"] == "BASELINE":
+                state["game_mode"] = m
+                print(f"[API] Game mode: {'player vs player' if m == 'pvp' else 'player vs robot'}")
             warp = latest_warped[0]
             if warp is not None and camera_enabled[0]:
                 tracker.set_baseline(warp)
@@ -561,6 +636,9 @@ class Handler(BaseHTTPRequestHandler):
 
         elif u.path == "/api/new_game":
             print("[API] New game")
+            m = q.get("mode", [None])[0]
+            if m in ("pvp", "pvc"):
+                state["game_mode"] = m
             game_gen[0] += 1
             if state["phase"] != "ARM_MOVING":      # a robot move in progress finishes first
                 state["phase"] = "INIT"
@@ -612,6 +690,44 @@ class Handler(BaseHTTPRequestHandler):
             print(f"[Vision] {res['message']}")
             self._send(200, "application/json", json.dumps(out).encode())
 
+        elif u.path == "/api/gantry_cal":
+            since = int(q.get("since", ["0"])[0] or 0)
+            self._send(200, "application/json", json.dumps(calib.status(since), default=float).encode())
+
+        elif u.path == "/api/aruco":
+            frame = latest_frame[0]
+            if frame is None:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": "No camera picture yet."}).encode())
+                return
+            try:
+                res = aruco_detect(frame, aruco_calib_file())
+                res["ok"] = True
+            except Exception as e:
+                res = {"ok": False, "message": f"{type(e).__name__}: {e}"}
+            self._send(200, "application/json", json.dumps(res, default=float).encode())
+
+        elif u.path == "/aruco.mjpg":
+            # the camera picture with every ArUco marker outlined and labelled (~3 fps, it is work)
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.end_headers()
+            try:
+                last = None
+                while True:
+                    frame = latest_frame[0]
+                    if frame is not None and frame is not last:
+                        last = frame
+                        img = aruco_draw(frame, aruco_detect(frame, aruco_calib_file()))
+                        k = min(1.0, 1280 / img.shape[1])
+                        if k < 1:
+                            img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+                        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                        if ok:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg.tobytes() + b"\r\n")
+                    time.sleep(0.3)
+            except Exception:
+                pass
+
         elif u.path == "/api/flip_board":
             with lock:
                 rotation[0] = (rotation[0] + 2) % 4      # a1 to the opposite dark corner
@@ -657,10 +773,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if u.path == "/api/serial/send":
             # Raw text for the firmware, newline-terminated; "!" alone is the e-stop.
-            if gantry.busy_reason:
+            if busy_why():
                 words = {ln.split()[0].lower() for ln in body.replace("!", "\n!\n").splitlines() if ln.strip()}
                 if not words <= SAFE_WHILE_BUSY:
-                    self._send(409, "text/plain", f"busy - {gantry.busy_reason}".encode())
+                    self._send(409, "text/plain", f"busy - {busy_why()}".encode())
                     return
             gantry.send(body)
             self._send(200, "text/plain", b"ok")
@@ -675,7 +791,34 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send(400, "text/plain", str(e).encode())
 
+        elif u.path == "/api/gantry_cal/start":
+            try:
+                opts = json.loads(body or "{}")
+                if gantry.busy_reason:
+                    raise RuntimeError(f"busy - {gantry.busy_reason}")
+                if not has_camera():
+                    raise RuntimeError("no camera picture: the calibration measures the gripper markers with the camera")
+                calib.start(opts, gantry, lambda: latest_frame[0], twin, f"http://127.0.0.1:{server_port[0]}")
+                self._send(200, "application/json", json.dumps({"ok": True}).encode())
+            except (RuntimeError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path == "/api/gantry_cal/stop":
+            calib.stop(gantry)
+            self._send(200, "application/json", b'{"ok": true}')
+
+        elif u.path == "/api/gantry_cal/key":
+            ok = calib.key(str(json.loads(body or "{}").get("key", "")))
+            self._send(200 if ok else 409, "application/json", json.dumps({"ok": ok}).encode())
+
+        elif u.path == "/api/gantry_cal/answer":
+            calib.answer(bool(json.loads(body or "{}").get("yes")))
+            self._send(200, "application/json", b'{"ok": true}')
+
         elif u.path == "/api/goto":
+            if calib.running:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": "the gantry calibration is running"}).encode())
+                return
             try:
                 req = json.loads(body or "{}")
                 nav = twin.goto(req.get("cell", ""), lower=bool(req.get("lower")))
@@ -755,6 +898,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def _file(self, path, ctype):
+        try:
+            with open(path, "rb") as f:
+                self._send(200, ctype, f.read())
+        except OSError:
+            self._send(404, "text/plain", b"not found")
+
     def _send(self, code, ctype, body):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -782,6 +932,7 @@ if __name__ == "__main__":
     print("=" * 50)
     print("  CHESS ROBOT - Game Server v3 (gantry)")
     print("=" * 50)
+    server_port[0] = args.port
     twin = Twin(serial_port=args.serial, start="sim" if args.sim else "auto")
     gantry = twin.link                      # the real Uno or the simulated one, swapped by twin.set_mode
     twin.on_mode.append(on_mode)
@@ -796,5 +947,6 @@ if __name__ == "__main__":
     else:
         threading.Thread(target=capture_loop, daemon=True).start()
     threading.Thread(target=game_loop, daemon=True).start()
-    print(f"Dashboard: http://localhost:{args.port}", flush=True)
+    print(f"Play:      http://localhost:{args.port}", flush=True)
+    print(f"Admin:     http://localhost:{args.port}/admin   (old dashboard: /legacy)", flush=True)
     ThreadedServer(("0.0.0.0", args.port), Handler).serve_forever()
