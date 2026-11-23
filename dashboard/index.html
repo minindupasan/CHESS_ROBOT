@@ -603,7 +603,7 @@ kbd { font-family: var(--mono); font-size: 11px; background: var(--surface-3); b
         </div>
         <div class="row"><label><input type="checkbox" id="calFilesY"> Files (a–h) run along Y</label></div>
         <p class="hint">Jog the gripper over the centre of a1, press “= here”, then the same for h8. Square size and direction come from those two points.
-          Captured pieces go to the 4 columns past rank 8 unless you set capture slot 0. Empty Z place = same as Z pick.
+          Captured pieces go to the 4 capture columns of the mat, beside the board, unless you set capture slot 0. Empty Z place = same as Z pick.
           <span id="calWhere"></span></p>
       </details>
     </div>
@@ -1155,13 +1155,30 @@ function squareAt(x, y) {  // steps -> [f, r] or null
   return [f, r];
 }
 
+// The mat: 12 x 8 cells, the board in columns 0..7 and the capture boxes in columns 8..11.
+// Which mat corner a1 is in is the vision rotation (board_vision.square_to_cell).
+function matRotation() { return game?.vision?.rotation ?? 0; }
+function squareToCell(f, r, rot = matRotation()) {
+  return [[f, 7 - r], [r, f], [7 - f, r], [7 - r, 7 - f]][rot];
+}
+// mat cell (col, row) -> (file, rank), extended linearly past the board (arm_kinematics._file_rank_of_cell)
+function fileRankOfCell(col, row, rot = matRotation()) {
+  const o = squareToCell(0, 0, rot), f1 = squareToCell(1, 0, rot), r1 = squareToCell(0, 1, rot);
+  const a = [[f1[0] - o[0], r1[0] - o[0]], [f1[1] - o[1], r1[1] - o[1]]];
+  const det = a[0][0] * a[1][1] - a[0][1] * a[1][0], dc = col - o[0], dr = row - o[1];
+  return [(a[1][1] * dc - a[0][1] * dr) / det, (a[0][0] * dr - a[1][0] * dc) / det];
+}
+function cellCenter(col, row) { return squareCenter(...fileRankOfCell(col, row)); }
+
 // Capture slot k (k = pieces already off the board), same layout as
-// arm_kinematics.capture_slot_to_steps: 4 columns past rank 8 unless slot 0 is set.
+// arm_kinematics.capture_slot_to_steps: mat column 8 + k // 8, row k % 8, unless slot 0 is set.
 function captureSlot(k) {
   const c = settings.chess, v = squareVectors();
-  const [f, r] = [k % 8, Math.floor(k / 8)];
-  if (c.grave0) return [c.grave0[0] + f * v.file[0] + r * v.rank[0], c.grave0[1] + f * v.file[1] + r * v.rank[1]];
-  return squareCenter(f, 8 + r);
+  if (c.grave0) {
+    const [f, r] = [k % 8, Math.floor(k / 8)];
+    return [c.grave0[0] + f * v.file[0] + r * v.rank[0], c.grave0[1] + f * v.file[1] + r * v.rank[1]];
+  }
+  return cellCenter(8 + Math.floor(k / 8), k % 8);
 }
 
 const GLYPH = { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙', k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
@@ -1646,6 +1663,16 @@ function fitCanvas(cv) {
   return { ctx, w: cv.clientWidth, h: cv.clientHeight };
 }
 
+// Which machine axes run against the mat's columns (right) and rows (down): {x, y} flips that
+// make the top view match the camera image. No flips when the axes are not lined up with the mat.
+function matFlips(sx, sy) {
+  const o = cellCenter(0, 0), c = cellCenter(1, 0), r = cellCenter(0, 1);
+  const cv = [(c[0] - o[0]) / sx, (c[1] - o[1]) / sy], rv = [(r[0] - o[0]) / sx, (r[1] - o[1]) / sy];
+  if (![...cv, ...rv].every(Number.isFinite)) return { x: false, y: false };
+  if (Math.abs(cv[0]) <= Math.abs(cv[1]) || Math.abs(rv[1]) <= Math.abs(rv[0])) return { x: false, y: false };
+  return { x: cv[0] < 0, y: rv[1] > 0 };
+}
+
 // World (mm) <-> screen mapping for the top view.
 let view = null;
 function computeView(w, h) {
@@ -1671,20 +1698,24 @@ function computeView(w, h) {
   }
   const rx = Math.max(maxX - minX, 10), ry = Math.max(maxY - minY, 10);
   const pad = 28;
+  // draw the mat the way the camera sees it (mat columns to the right, rows down, a1 in the
+  // corner vision reports); Flip X / Flip Y turn it over from there
+  const auto = matFlips(sx, sy);
+  const fX = settings.flipX !== auto.x, fY = settings.flipY !== auto.y;
   const scale = Math.min((w - pad * 2) / rx, (h - pad * 2) / ry);
   const ox = (w - rx * scale) / 2, oy = (h - ry * scale) / 2;
   view = {
     scale,
     toScreen(xs, ys) {
       let px = (xs / sx - minX) * scale, py = (ys / sy - minY) * scale;
-      if (settings.flipX) px = rx * scale - px;
-      if (!settings.flipY) py = ry * scale - py;  // Y up by default
+      if (fX) px = rx * scale - px;
+      if (!fY) py = ry * scale - py;  // Y up unless the mat says otherwise
       return [ox + px, oy + py];
     },
     toSteps(px, py) {
       let ux = px - ox, uy = py - oy;
-      if (settings.flipX) ux = rx * scale - ux;
-      if (!settings.flipY) uy = ry * scale - uy;
+      if (fX) ux = rx * scale - ux;
+      if (!fY) uy = ry * scale - uy;
       return [(ux / scale + minX) * sx, (uy / scale + minY) * sy];
     },
   };
