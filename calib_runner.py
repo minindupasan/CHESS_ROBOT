@@ -199,8 +199,8 @@ class CalibRunner:
                 camera=0, width=2592, height=1520, calib=None, port=None, server=server_url, home=opts.get("home", True),
                 x=None, y=None, grid=list(opts.get("grid") or [5, 4]), frames=int(opts.get("frames") or 8),
                 settle=float(opts.get("settle") or 0.5), overshoot=20, ids=[6, 4], size=22.5, board_ids=[0, 1, 2, 3],
-                board_size=43.1, rotation=opts.get("rotation"), touch=list(opts.get("touch") or ["a1", "h8"]),
-                no_touch=bool(opts.get("no_touch")), touch_off=bool(opts.get("touch_off")), spm=6.25, ask=True,
+                board_size=41.9, rotation=opts.get("rotation"), touch=list(opts.get("touch") or ["a1", "h8"]),
+                no_touch=bool(opts.get("no_touch")), touch_off=bool(opts.get("touch_off")), spm=50.0, ask=True,
                 x_line_tol=16, no_window=True, sim=sim, manual_range=False, auto_margin=50.0, no_fence=False,
                 fence_id=6, fence_margin=0.0, x_line=[1, 2], no_x_line=bool(opts.get("no_x_line", sim)), x_line_margin=5.0)
             if sim:
@@ -266,7 +266,7 @@ def _intrinsics(w, h, calib):
     return _intr[key]
 
 
-def aruco_detect(frame, calib, board_ids=(0, 1, 2, 3), gripper_ids=(6, 4), board_size=43.1, gripper_size=22.5):
+def aruco_detect(frame, calib, board_ids=(0, 1, 2, 3), gripper_ids=(6, 4), board_size=41.9, gripper_size=22.5):
     """Every 4x4_50 marker in the picture: id, pixel corners, centre, and (with the four mat
     corner markers in view) where it is on the mat and how high above it."""
     import aruco_pose as AP

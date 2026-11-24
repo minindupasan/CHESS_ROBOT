@@ -59,7 +59,10 @@ const bool    X2_MIRRORED  = true;         // the two X motors face each other: 
 const uint8_t LIMIT_PIN[3] = {9, 11, A0};  // X motor 1 (X-/X+ headers), Y (Z-/Z+ headers), Z - end (Abort header)
 const uint8_t X2_LIMIT_PIN = 10;           // X motor 2 (Y-/Y+ headers)
 const uint8_t Z_FAR_LIMIT_PIN = A1;        // Z + end (Hold header)
-const long    X_SQUARE_MAX = 80;           // steps one X motor may run on alone while squaring (~13 mm at 6.25 steps/mm)
+// X / Y drivers run at 1/8 microstepping (M0 + M1 jumpers): 16-tooth GT2 pulleys = 50 steps/mm.
+// Z (A socket) is still full step. Every X / Y number below is in these microsteps.
+const uint8_t XY_MICRO = 8;
+const long    X_SQUARE_MAX = 80L * XY_MICRO;  // steps one X motor may run on alone while squaring (~13 mm)
 const uint8_t EN_PIN       = 8;            // LOW = drivers enabled
 const uint8_t SERVO_PIN    = A3;           // "CoolEn" header (signal only - power the servo from 5 V)
 const uint8_t GRIP_SW_PIN[2] = {A2, A4};   // gripper open switch (Resume header), closed switch (SDA)
@@ -94,19 +97,19 @@ struct Config {
   uint16_t gripSpeed;  // degrees/s, 0 = jump straight to the angle
 };
 
-const uint16_t CFG_MAGIC = 0xC5E1;  // change when Config changes so old EEPROM data is ignored
+const uint16_t CFG_MAGIC = 0xC5E2;  // change when Config changes so old EEPROM data is ignored
 Config cfg;
 
 void loadDefaults() {
   cfg.magic = CFG_MAGIC;
   for (uint8_t i = 0; i < 3; i++) {
     AxisCfg &c = cfg.ax[i];
-    c.maxSpeed   = 1000;
-    c.accel      = 2000;
-    // X / Y: full-step drivers on 16-tooth GT2 pulleys = 6.25 steps/mm. Z keeps its own.
-    c.homeSpeed  = i == 0 ? 350 : 500;  // seek 56 mm/s on X, 80 mm/s on Y; slow approach a fifth of that
+    // X / Y: 1/8 microstep on 16-tooth GT2 pulleys = 50 steps/mm. Z keeps its own (full step).
+    c.maxSpeed   = i < 2 ? 4000 : 1000;    // X / Y 80 mm/s: what the Uno's step loop holds steadily
+    c.accel      = i < 2 ? 10000 : 2000;   // X / Y 200 mm/s^2: gentle, so no steps are lost
+    c.homeSpeed  = i == 0 ? 2800 : i == 1 ? 4000 : 500;  // seek 56 mm/s on X, 80 mm/s on Y; slow approach a fifth of that
     c.maxTravel  = 0;
-    c.backoff    = i < 2 ? 60 : 200;    // ~10 mm on X / Y
+    c.backoff    = i < 2 ? 480 : 200;   // ~10 mm on X / Y
     c.homeDir    = i == 0 ? 1 : -1;     // X homes at its + switches, Y and Z at their - ones
                                         // (X then sits at its travel: set it, see tools/x_home_plus.py)
     c.invertDir  = 0;
@@ -138,7 +141,7 @@ struct Axis {
   unsigned long lastStepUs;
   unsigned long intervalUs;
   bool limit;               // debounced switch state
-  unsigned long limitSince;  // micros() the switch first read pressed, 0 = not pressed
+  unsigned long limitSince;  // micros() the pin first read unlike the debounced state, 0 = same
   int8_t limEnd;            // end the pressed switch is at: -1, +1, 0 = not known
   long awaySteps;
   uint8_t backTries;        // homing back-off attempts off a pressed switch           // steps taken with a switch pressed that should be falling behind
@@ -328,6 +331,9 @@ void runAxis(uint8_t i) {
   // without this check the axis would drive on into the switch.
   if (a.limitRose) {
     a.limitRose = false;
+    // Closed and open again before this step: the switch chattered. Nothing to act
+    // on - if it really is reached, it closes again (and counts as ahead).
+    if (!a.limit) goto noRise;
     if (!ahead && seeking && i == 2 && zRosePin >= 0) {
       // Homing ran into a switch: that one is the home switch, whatever header it is on.
       if (zHomePin != (uint8_t)zRosePin || !zHomeKnown) {
@@ -350,6 +356,7 @@ void runAxis(uint8_t i) {
       return;
     }
   }
+noRise:
   bool sq1 = i == 0 && ahead && xLim[0], sq2 = i == 0 && ahead && xLim[1];
   if (i == 0 ? (sq1 && sq2) : ahead) {
     if (seeking) {
@@ -436,12 +443,17 @@ void runAll() {
   runAxis(2);
 }
 
+// Debounced both ways: the reported state only changes once the pin has read the
+// other way for DEBOUNCE_US unbroken. A switch chattering as it slowly closes (the
+// slow homing approach) or bouncing open again no longer flickers the state.
 bool readSwitch(uint8_t pin, uint8_t nc, unsigned long &since) {
+  static bool state[20];             // by pin number (A0..A5 = 14..19)
   bool raw = (digitalRead(pin) == LOW) != (bool)nc;
-  if (!raw) { since = 0; return false; }
+  if (raw == state[pin]) { since = 0; return raw; }
   unsigned long now = micros();
-  if (since == 0) since = now | 1;   // 0 means "not pressed"
-  return now - since >= DEBOUNCE_US;
+  if (since == 0) since = now | 1;   // 0 means "reads the same as the state"
+  if (now - since >= DEBOUNCE_US) { state[pin] = raw; since = 0; }
+  return state[pin];
 }
 
 long homePosition(uint8_t i);
@@ -984,7 +996,7 @@ void setup() {
   gripPos = gripTarget = cfg.gripOpen;
   setDrivers(true);
 
-  Serial.println(F("@BOOT ChessBot 1.13"));
+  Serial.println(F("@BOOT ChessBot 1.15"));
   printConfig();
   printBoardCal();
   Serial.println(F("Type help for commands"));

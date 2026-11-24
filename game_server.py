@@ -44,6 +44,8 @@ from arm_kinematics import ArmKinematics, follow_uno_calibration, load_calibrati
 from gantry import GantryLink, GantryError
 from twin import Twin, SimFeed, WEB_DIR
 from calib_runner import CalibRunner, aruco_detect, aruco_draw
+from vision_correct import GripperVision
+from vision_calibrate import VisionCalibrator
 
 PORT = 8080
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -94,6 +96,25 @@ gantry = None
 twin = None                # twin.Twin: sim / real mode, 3D pose, cell navigation
 calib = CalibRunner()      # gantry_calibrate.py, run from the admin panel
 server_port = [PORT]
+
+
+gripper_vision = GripperVision(lambda: latest_frame[0])   # camera check of the jaws before each pick / drop
+
+
+def real_vision():
+    """The camera check, on the real robot with the live camera only."""
+    if twin is None or twin.mode != "real" or camera_file[0] or not camera_enabled[0]:
+        return None
+    return gripper_vision
+
+
+_cam_cal = [None]
+
+
+def cam_cal():
+    if _cam_cal[0] is None:
+        _cam_cal[0] = VisionCalibrator(twin.arm, gantry, gripper_vision)
+    return _cam_cal[0]
 
 
 def aruco_calib_file():
@@ -171,6 +192,17 @@ class StillCamera:
         self.cap.release()
 
 
+def camera_size():
+    """The picture size the camera lens calibration was made at (fallback: config)."""
+    try:
+        z = np.load(os.path.join(HERE, "camera_calib.npz"))
+        if "size" in z.files:
+            return int(z["size"][0]), int(z["size"][1])
+    except Exception:
+        pass
+    return getattr(config, "CAMERA_WIDTH", 1280), getattr(config, "CAMERA_HEIGHT", 720)
+
+
 def open_camera():
     if twin is not None and twin.mode == "sim" and not camera_file[0]:
         if twin.cam is None:
@@ -187,9 +219,15 @@ def open_camera():
         if cap.isOpened():
             ok, _ = cap.read()
             if ok:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                state["camera"] = f"camera {idx}"
+                # the lens calibration (camera_calib.npz) only fits pictures at the size it was made at
+                w, h = camera_size()
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+                ok, f = cap.read()
+                got = (f.shape[1], f.shape[0]) if ok and f is not None else (0, 0)
+                print(f"[Camera] camera {idx}: asked {w} x {h}, got {got[0]} x {got[1]}")
+                state["camera"] = f"camera {idx} ({got[0]} x {got[1]})" + ("" if got == (w, h) else " - not the calibrated size!")
                 return cap
         cap.release()
     return None
@@ -320,6 +358,7 @@ def game_loop():
     print("[Game] Initializing engine and arm...")
     engine = ChessGame()
     arm = ArmKinematics(gantry)
+    arm.vision_fn = real_vision
     if twin is not None:
         arm.rotation_fn = twin.rotation
 
@@ -694,6 +733,21 @@ class Handler(BaseHTTPRequestHandler):
             since = int(q.get("since", ["0"])[0] or 0)
             self._send(200, "application/json", json.dumps(calib.status(since), default=float).encode())
 
+        elif u.path == "/api/vision/calibrate":
+            since = int(q.get("since", ["0"])[0] or 0)
+            self._send(200, "application/json", json.dumps(cam_cal().status(since), default=float).encode())
+
+        elif u.path == "/api/vision":
+            d = gripper_vision.status()
+            st = gantry.status if gantry is not None else None
+            if st:
+                d["z"] = st["pos"][2]
+                d["trusted_here"] = gripper_vision.trusted_at(st["pos"][2])
+            d["active"] = real_vision() is not None and bool(getattr(config, "VISION_CORRECT", False))
+            d["log"] = (arm.vision_log if arm is not None else []) + twin.arm.vision_log
+            d["log"] = sorted(d["log"], key=lambda e: e["t"])[-20:]
+            self._send(200, "application/json", json.dumps(d, default=float).encode())
+
         elif u.path == "/api/aruco":
             frame = latest_frame[0]
             if frame is None:
@@ -798,6 +852,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise RuntimeError(f"busy - {gantry.busy_reason}")
                 if not has_camera():
                     raise RuntimeError("no camera picture: the calibration measures the gripper markers with the camera")
+                fr = latest_frame[0]
+                if fr is not None and not (twin is not None and twin.mode == "sim"):
+                    cw, ch = camera_size()
+                    fh, fw = fr.shape[:2]
+                    if abs(fw / fh - cw / ch) > 0.01 or fw > cw:
+                        raise RuntimeError(f"the camera gives {fw} x {fh} pictures but its lens calibration "
+                                           f"(camera_calib.npz) is for {cw} x {ch}: every measurement would be wrong. "
+                                           "Restart the game server so it opens the camera at the calibrated size.")
                 calib.start(opts, gantry, lambda: latest_frame[0], twin, f"http://127.0.0.1:{server_port[0]}")
                 self._send(200, "application/json", json.dumps({"ok": True}).encode())
             except (RuntimeError, ValueError) as e:
@@ -814,6 +876,86 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path == "/api/gantry_cal/answer":
             calib.answer(bool(json.loads(body or "{}").get("yes")))
             self._send(200, "application/json", b'{"ok": true}')
+
+        elif u.path == "/api/vision/calibrate":
+            # closed-loop calibration with the camera: {"squares": "all" | "grid" | [..],
+            # "lift": false, "table": true, "tol_mm": 0.3}. The board must be clear.
+            try:
+                if real_vision() is None:
+                    raise RuntimeError("the camera calibration needs the real robot and the live camera")
+                if calib.running:
+                    raise RuntimeError("the gantry calibration is running")
+                cam_cal().start(json.loads(body or "{}"))
+                self._send(200, "application/json", json.dumps({"ok": True}).encode())
+            except (RuntimeError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path == "/api/vision/calibrate/stop":
+            cam_cal().stop()
+            self._send(200, "application/json", b'{"ok": true}')
+
+        elif u.path == "/api/vision/center":
+            # closed loop, right now: centre the jaws over a square (default: the one under them)
+            # at whatever height they are at
+            try:
+                if real_vision() is None:
+                    raise RuntimeError("the camera check needs the real robot and the live camera")
+                if busy_why():
+                    raise RuntimeError(f"busy - {busy_why()}")
+                st = gantry.status
+                if st is None or st["state"] != "IDLE":
+                    raise RuntimeError("the robot is not idle")
+                if st["homed"] != 7:
+                    raise RuntimeError("the robot is not homed")
+                a = twin.arm
+                x, y, z = st["pos"]
+                sq = str(json.loads(body or "{}").get("square", "")).strip().lower()
+                if sq:
+                    tx, ty = a.square_to_mat_mm(sq)
+                else:
+                    col, row = a.steps_to_cell(x, y)
+                    col, row = int(round(col)), int(round(row))
+                    tx, ty = (col + 0.5) * 50.0, (row + 0.5) * 50.0
+                n0 = len(a.vision_log)
+                gantry.busy_reason = "centring the jaws with the camera"
+                try:
+                    nx, ny = a.vision_fix(x, y, (tx, ty), z, "centre " + (sq or "here"))
+                finally:
+                    gantry.busy_reason = None
+                log = a.vision_log[n0:] if len(a.vision_log) > n0 else a.vision_log[-1:]
+                self._send(200, "application/json", json.dumps(
+                    {"ok": True, "target": [tx, ty], "steps": [nx, ny], "log": log}, default=float).encode())
+            except (RuntimeError, ValueError, GantryError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path in ("/api/vision/measure", "/api/vision/teach"):
+            # measure: where the camera sees the jaws now. teach {"square": "a1"}: the jaws are
+            # centred over that square by hand, at the Z the checks run at (the travel height).
+            try:
+                if real_vision() is None:
+                    raise RuntimeError("the camera check needs the real robot and the live camera")
+                st = gantry.status
+                if st is None:
+                    raise RuntimeError("no status from the robot yet")
+                if st["state"] != "IDLE":
+                    raise RuntimeError(f"the robot is {st['state']}: wait until it stops")
+                z = st["pos"][2]
+                if u.path.endswith("/measure"):
+                    r = gripper_vision.measure(z, n=5)
+                    req = json.loads(body or "{}")
+                    if req.get("square") and "mat" in r:
+                        t = arm.square_to_mat_mm(req["square"]) if arm else twin.arm.square_to_mat_mm(req["square"])
+                        r["target"] = [round(v, 1) for v in t]
+                        r["err_mm"] = [round(t[0] - r["mat"][0], 2), round(t[1] - r["mat"][1], 2)]
+                else:
+                    sq = str(json.loads(body or "{}").get("square", "")).strip().lower()
+                    chess.parse_square(sq)
+                    t = (arm or twin.arm).square_to_mat_mm(sq)
+                    r = gripper_vision.teach(sq, t, z)
+                    r["ok"] = True
+                self._send(200, "application/json", json.dumps(r, default=float).encode())
+            except (RuntimeError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
 
         elif u.path == "/api/goto":
             if calib.running:
@@ -936,6 +1078,7 @@ if __name__ == "__main__":
     twin = Twin(serial_port=args.serial, start="sim" if args.sim else "auto")
     gantry = twin.link                      # the real Uno or the simulated one, swapped by twin.set_mode
     twin.on_mode.append(on_mode)
+    twin.arm.vision_fn = real_vision
     if twin.mode == "sim":
         on_mode("sim")
     follow_uno_calibration(gantry)          # the Uno's stored calibration overrides the json

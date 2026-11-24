@@ -1,0 +1,74 @@
+{
+  "marker_id": 6,
+  "height_mm": 237.6,
+  "z_ref": 0,
+  "z_spm": 22.1,
+  "offset_mm": [
+    11.02,
+    -8.3
+  ],
+  "board_pose": {
+    "rv": [
+      -0.9468197022119589,
+      0.05014418837711774,
+      -2.9909306842411043
+    ],
+    "tv": [
+      337.5484560842485,
+      207.42007843985112,
+      625.2016763642672
+    ]
+  },
+  "z_tolerance": 1000,
+  "camera_moved_px": 14.0,
+  "taught": [
+    {
+      "square": "a1",
+      "mat": [
+        25.0,
+        375.0
+      ],
+      "px": [
+        1984.8,
+        131.3
+      ],
+      "z": 0,
+      "t": 1795519584.511693,
+      "source": "goto a1 at Z0; height fitted from the a1-h8 distance, offset from hand-centred a1"
+    },
+    {
+      "square": "h8",
+      "mat": [
+        375.0,
+        25.0
+      ],
+      "px": [
+        1079.4,
+        1158.0
+      ],
+      "z": 0,
+      "t": 1795519584.5116942,
+      "source": "goto h8 at Z0; height fitted from the a1-h8 distance"
+    }
+  ],
+  "levels": [
+    {
+      "z": 0,
+      "height_mm": 237.6,
+      "offset_mm": [
+        11.02,
+        -8.3
+      ],
+      "source": "fitted from goto a1/h8 at Z0; offset assumed = Z3193's"
+    },
+    {
+      "z": 3193,
+      "height_mm": 93.0,
+      "offset_mm": [
+        11.02,
+        -8.3
+      ],
+      "source": "snapshots; offset from a1 centred by hand"
+    }
+  ]
+}

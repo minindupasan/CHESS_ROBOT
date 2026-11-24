@@ -446,10 +446,16 @@ class Twin:
             self.arm._move(z=zt)
             self._phase("travel", f"Crossing to {name}")
             self.arm._move(x=x, y=y)
+            if self.mode == "real" and self.arm.vision_fn:
+                self._phase("camera", f"Camera check over {name}")
+                x, y = self.arm.vision_fix(x, y, centre, zt, f"goto {name}")
             if lower:
                 self._phase("lower", f"Lowering onto {name}")
                 self.arm._move(z=zp)
                 time.sleep(0.8)
+                if self.mode == "real" and self.arm.vision_fn:
+                    self._phase("camera", f"Centring the jaws on {name}")
+                    x, y = self.arm.vision_fix(x, y, centre, zp, f"goto {name} (lowered)")
             res = self._landing(centre)
             if lower:
                 self._phase("raise", "Back up to the travel height")

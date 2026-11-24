@@ -5,7 +5,7 @@
   var React = window.React, C = window.CSEChess, A = window.CSEApp, h = A.h, M = A.M;
   var useState = React.useState, useEffect = React.useEffect, useRef = React.useRef;
   var AX = ['X', 'Y', 'Z'], AXL = ['x', 'y', 'z'];
-  var SPM_DEFAULT = [6.25, 6.25, 400];
+  var SPM_DEFAULT = [50, 50, 400];  // X / Y at 1/8 microstep
 
   function num(v, d) { var n = Number(v); return isFinite(n) ? n : d; }
   function fmt(v, d) { return v == null || !isFinite(v) ? '–' : Number(v).toFixed(d == null ? 1 : d); }
@@ -582,6 +582,110 @@
       })) : null);
   }
 
+
+  /* ------------------------------------------------------------ camera closed-loop calibration */
+  var CAM_PHASE = { idle: ['neutral', 'Ready'], start: ['accent', 'Starting'], fit: ['accent', 'Fitting'], save: ['accent', 'Saving'],
+    check: ['accent', 'Checking'], done: ['good', 'Done'], stopped: ['neutral', 'Stopped'], failed: ['crit', 'Failed'] };
+  function CamCalCard(p) {
+    var st = useState({}), vs = useState({}), seq = useState(0), busy = useState('');
+    var o = useState({ squares: 'all', lift: false, table: true, tol: 0.3, teach: 'a1' });
+    var v = o[0];
+    function setO(k, x) { var n = Object.assign({}, v); n[k] = x; o[1](n); }
+    var s = st[0], vi = vs[0], running = !!s.running;
+    var real = p.game && p.game.mode !== 'sim';
+    useEffect(function () {
+      var alive = true, t = null;
+      function tick() {
+        Promise.all([A.api.get('/api/vision/calibrate').catch(function () { return null; }),
+                     A.api.get('/api/vision').catch(function () { return null; })]).then(function (r) {
+          if (!alive) return;
+          if (r[0]) st[1](r[0]);
+          if (r[1]) vs[1](r[1]);
+          t = setTimeout(tick, r[0] && r[0].running ? 700 : 2500);
+        });
+      }
+      tick();
+      return function () { alive = false; clearTimeout(t); };
+    }, [seq[0]]);
+    function again() { seq[1](seq[0] + 1); }
+    var logRef = useRef(null);
+    useEffect(function () { var el = logRef.current; if (el) el.scrollTop = el.scrollHeight; }, [(s.lines || []).length]);
+    function run(label, promise, done) {
+      busy[1](label);
+      return promise.then(function (r) { if (done) done(r); return r; })
+        .catch(function (e) { A.toast(e.message, 'crit'); return null; })
+        .then(function (r) { busy[1](''); again(); return r; });
+    }
+    function teach(sq) {
+      run('teach', A.api.post('/api/vision/teach', { square: sq }), function (r) {
+        A.toast(r.fitted ? 'Taught ' + r.squares.join(' + ') + ': marker ' + r.height_mm + ' mm high, fit ' + r.rms_mm + ' mm'
+          : 'Taught ' + sq + ' (offset only) - now teach a square far away at the same height', r.fitted ? 'good' : 'warn');
+      });
+    }
+    function centre() {
+      run('centre', A.api.post('/api/vision/center', {}), function (r) {
+        var last = r.log && r.log[r.log.length - 1];
+        A.toast(last ? last.what + ': ' + last.result : 'done', last && /on target|nudged/.test(last.result) ? 'good' : 'warn');
+      });
+    }
+    function start() {
+      var n = v.squares === 'all' ? 64 : 9;
+      if (!window.confirm('Start the camera calibration on the REAL robot?\n\nThe gripper visits ' + n + ' squares at its current height (Z ' + (vi.z != null ? vi.z : '?') +
+        ') and the camera centres it on each, then the new calibration is written to the Uno.' +
+        (v.lift ? '' : '\n\nIt stays at this height between squares: the board must be CLEAR.'))) return;
+      run('start', A.api.post('/api/vision/calibrate', { squares: v.squares, lift: v.lift, table: v.table, tol_mm: +v.tol }));
+    }
+    function stop() { A.api.post('/api/vision/calibrate/stop', {}).then(again); }
+    var ph = CAM_PHASE[s.phase] || (running ? ['accent', s.phase] : CAM_PHASE.idle);
+    var levels = vi.levels || [], taught = vi.taught || [], res = s.result, pr = s.progress || [0, 0];
+    var trusted = !!vi.trusted_here;
+    return h(C.Card, { index: '14', className: 'adm-calcard', eyebrow: 'Closed loop', title: 'Camera calibration', order: 14,
+      actions: h(C.Badge, { tone: ph[0] }, ph[1]) },
+      h('p', { className: 'adm-hint' }, 'The camera watches the gripper marker (#6) and nudges the jaws onto each square\'s centre, then fits the board ',
+        'calibration to where they really sat and keeps a per-square correction. ',
+        real ? h('b', null, 'Real robot only. Teach the camera at the working height first.') : h('b', null, 'Switch to the real robot to use it.')),
+
+      h('div', { className: 'adm-mini', style: { marginTop: 12 } }, '1 · Teach the camera (jaws centred by hand at the working height)'),
+      h('div', { className: 'adm-row', style: { marginTop: 6, gap: 6, flexWrap: 'wrap' } },
+        h(C.Button, { size: 'sm', variant: 'secondary', disabled: !real || running || !!busy[0], onClick: function () { teach('a1'); } }, 'Jaws on a1 ✓'),
+        h(C.Button, { size: 'sm', variant: 'secondary', disabled: !real || running || !!busy[0], onClick: function () { teach('h8'); } }, 'Jaws on h8 ✓'),
+        h('span', { className: 'adm__sp' }),
+        h(C.Badge, { tone: trusted ? 'good' : 'warn' }, trusted ? 'taught at this height' : 'not taught at this height'),
+        vi.z != null ? h('span', { className: 'adm-hint' }, 'Z ' + vi.z) : null),
+      levels.length ? h('div', { className: 'adm-hint', style: { marginTop: 6 } }, 'Marker height: ' + levels.map(function (l) {
+        return 'Z ' + l.z + ' → ' + (+l.height_mm).toFixed(1) + ' mm';
+      }).join(' · ') + (taught.length ? '  ·  taught: ' + taught.map(function (t) { return t.square + ' @Z' + t.z; }).join(', ') : '')) : null,
+
+      h('div', { className: 'adm-mini', style: { marginTop: 14 } }, '2 · Calibrate'),
+      h('div', { className: 'adm-stack', style: { marginTop: 6, gap: 10 } },
+        h('div', { className: 'adm-row' }, h('span', { className: 'adm-mini' }, 'Squares'),
+          h(C.SegmentedControl, { label: 'Squares', options: [{ value: 'all', label: 'All 64' }, { value: 'grid', label: '3 × 3 grid' }], value: v.squares,
+            onChange: function (x) { if (!running) setO('squares', x); } })),
+        h(C.Toggle, { checked: v.lift, disabled: running, onChange: function () { setO('lift', !v.lift); }, label: 'Lift between squares', hint: 'Slower; needed if pieces are on the board' }),
+        h(C.Toggle, { checked: v.table, disabled: running || v.squares !== 'all', onChange: function () { setO('table', !v.table); }, label: 'Per-square corrections', hint: 'What the straight grid misses on each square (all 64 only)' }),
+        h(C.Field, { label: 'Centre within', unit: 'mm', type: 'number', value: v.tol, disabled: running, onChange: function (e) { setO('tol', e.target.value); } })),
+      h('div', { className: 'adm-row', style: { marginTop: 14 } },
+        running ? h(C.Button, { variant: 'danger', onClick: stop }, 'Stop')
+          : h(C.Button, { variant: 'primary', onClick: start, disabled: !real || !trusted || !!busy[0] || !!p.busy }, 'Calibrate with the camera'),
+        h(C.Button, { variant: 'ghost', onClick: centre, disabled: !real || running || !!busy[0] || !!p.busy }, busy[0] === 'centre' ? 'Centring…' : 'Centre here'),
+        h('span', { className: 'adm__sp' }),
+        running || pr[1] ? h('span', { className: 'adm-hint' }, pr[0] + ' / ' + pr[1] + ' squares') : null),
+      running && pr[1] ? h('div', { style: { marginTop: 8, height: 6, borderRadius: 3, background: 'var(--line, rgba(127,127,127,.25))', overflow: 'hidden' } },
+        h('div', { style: { width: (100 * pr[0] / pr[1]) + '%', height: '100%', background: 'var(--accent, #4a8)', transition: 'width .3s' } })) : null,
+      (s.lines || []).length ? h('div', { className: 'adm-results adm-callog', ref: logRef }, s.lines.map(function (t, i) {
+        var cls = /^✖|fail|error|not in view/i.test(t) ? 'bad' : /^✔|saved/i.test(t) ? 'ok' : /^■|^Camera calibration|^grid fit|^check/.test(t) ? 'head' : '';
+        return h('div', { key: i, className: cls }, t);
+      })) : null,
+      res && !running ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+        [['squares', res.squares], ['fit RMS', res.fit_rms_mm + ' mm'], ['fit worst', res.fit_worst_mm + ' mm'],
+         ['repeatability', res.repeatability_mm == null ? '–' : res.repeatability_mm + ' mm'], ['axis angle', res.angle_deg + '°'],
+         ['open-loop check', Object.keys(res.check_mm || {}).map(function (k) { return k + ' ' + res.check_mm[k]; }).join(' · ') + ' mm'],
+         ['a1 / h8', JSON.stringify(res.new.a1) + ' / ' + JSON.stringify(res.new.h8)], ['was', JSON.stringify(res.old.a1) + ' / ' + JSON.stringify(res.old.h8)],
+         ['per-square table', res.table ? 'saved' : 'no']].map(function (kv) {
+          return [h('span', { key: kv[0] }, kv[0]), h('span', { key: kv[0] + 'v' }, String(kv[1]))];
+        })) : null);
+  }
+
   /* ------------------------------------------------------------ ArUco detector */
   function ArucoCard(p) {
     var live = useState(false), res = useState(null), busy = useState(false);
@@ -628,8 +732,8 @@
   function layout(sec, c) {
     var L = function (k) { return h(LiveCard, Object.assign({ key: k }, c)); };
     if (sec === 'motion') return [L('l'), h(AxesCard, Object.assign({ key: 'a' }, c)), g2('adm-g2b', h(GripperCard, c), h(MotorsCard, c)), h(LimitsCard, { key: 's' })];
-    if (sec === 'setup') return [g2('adm-g2b', h(SourceCard, c), h(CalibrationCard, c)), g2('adm-g2b', h(GantryCalCard, c), h(ArucoCard, c)), h(LimitsCard, { key: 's' })];
-    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(ArucoCard, c)), g2('adm-g2b', h(GantryCalCard, c), h(CalibrationCard, c))];
+    if (sec === 'setup') return [g2('adm-g2b', h(SourceCard, c), h(CalibrationCard, c)), g2('adm-g2b', h(CamCalCard, c), h(GantryCalCard, c)), h(ArucoCard, Object.assign({ key: 'ar' }, c)), h(LimitsCard, { key: 's' })];
+    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(ArucoCard, c)), g2('adm-g2b', h(CamCalCard, c), h(GantryCalCard, c)), h(CalibrationCard, Object.assign({ key: 'cc' }, c))];
     if (sec === 'tests') return [h(TestsCard, Object.assign({ key: 't' }, c)), h(ConsoleCard, { key: 'c' })];
     if (sec === 'game') return [g2('adm-g2b', h(GameCard, c), h(ConsoleCard))];
     return [
@@ -638,6 +742,7 @@
       h('div', { key: 3, className: 'adm-g2b' }, h(GripperCard, c), h(MotorsCard, c)),
       h('div', { key: 4, className: 'adm-g2b' }, h(CalibrationCard, c), h(VisionCard, c)),
       h('div', { key: 45, className: 'adm-g2b' }, h(GantryCalCard, c), h(ArucoCard, c)),
+      h('div', { key: 46, className: 'adm-g2b' }, h(CamCalCard, c), h('div')),
       h(TestsCard, Object.assign({ key: 5 }, c)),
       h('div', { key: 6, className: 'adm-g2b' }, h(GameCard, c), h(ConsoleCard))];
   }

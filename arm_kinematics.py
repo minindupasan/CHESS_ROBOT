@@ -12,6 +12,7 @@ on the Uno itself (firmware "cal" command), which gantry_calibrate.py writes.
 """
 
 import json
+import math
 import os
 import time
 
@@ -19,18 +20,20 @@ import chess
 
 import config
 
+CELL_MM = 50.0              # one mat cell (= one chess square)
+
 CAL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gantry_calibration.json")
 
 DEFAULT_CALIBRATION = {
-    # X / Y run at 6.25 steps/mm (full steps, 16-tooth GT2 pulleys): placeholders until
+    # X / Y run at 50 steps/mm (1/8 microstep, 16-tooth GT2 pulleys): placeholders until
     # gantry_calibrate.py measures the real ones.
-    "a1": [313, 313],         # centre of a1 (x, y steps), ~50 mm from home
-    "h8": [2500, 2500],       # centre of h8, 7 squares (350 mm) further
+    "a1": [2500, 2500],       # centre of a1 (x, y steps), ~50 mm from home
+    "h8": [20000, 20000],     # centre of h8, 7 squares (350 mm) further
     "filesAlongY": False,     # True when files a..h run along the Y axis
     "zTravel": 0,             # Z that clears every piece while moving
     "zPick": 8000,            # Z to grab a piece
     "zPlace": None,           # Z to release a piece (None = same as zPick)
-    "park": [80, 80],         # where the gripper waits between moves (~13 mm from home)
+    "park": [640, 640],       # where the gripper waits between moves (~13 mm from home)
     "grave0": None,           # centre of capture slot 0 (None = one square past rank 8)
     # Exact square-to-square steps (x, y) along a file (a->b) and along a rank (1->2), from
     # gantry_calibrate.py: they follow the board even when it is turned against the gantry
@@ -146,6 +149,10 @@ class ArmKinematics:
         self.gantry = gantry
         self.cal = load_calibration()
         self.rotation_fn = None     # () -> where a1 sits on the mat (grid_mask rotation); None = the saved one
+        self.vision_fn = None       # () -> vision_correct.GripperVision for the camera check, or None (simulator)
+        self.vision_log = []        # the latest camera checks (dashboard)
+        self.use_corrections = True # add square_corrections.json (camera calibration) to the grid
+        self._corr = (None, None)   # (mtime, table)
 
     def rotation(self):
         if self.rotation_fn:
@@ -170,7 +177,8 @@ class ArmKinematics:
         f, r = self._file_rank_of_cell(col, row)
         fv, rv = self._vectors()
         ox, oy = self.cal["a1"]
-        return (round(ox + f * fv[0] + r * rv[0]), round(oy + f * fv[1] + r * rv[1]))
+        cx, cy = self._correction(f, r)
+        return (round(ox + f * fv[0] + r * rv[0] + cx), round(oy + f * fv[1] + r * rv[1] + cy))
 
     def steps_to_cell(self, x, y):
         """Inverse of cell_to_steps, fractional: (col, row) of the cell whose centre is at (x, y)."""
@@ -203,8 +211,56 @@ class ArmKinematics:
     def _cell(self, file_idx, rank_idx, origin=None):
         fv, rv = self._vectors()
         ox, oy = origin or self.cal["a1"]
-        return (round(ox + file_idx * fv[0] + rank_idx * rv[0]),
-                round(oy + file_idx * fv[1] + rank_idx * rv[1]))
+        cx, cy = (0.0, 0.0) if origin else self._correction(file_idx, rank_idx)
+        return (round(ox + file_idx * fv[0] + rank_idx * rv[0] + cx),
+                round(oy + file_idx * fv[1] + rank_idx * rv[1] + cy))
+
+    def _correction(self, f, r):
+        """Steps to add at (file, rank) from the camera calibration's per-square table
+        (vision_calibrate.py), bilinear between squares and held at the board's edge.
+        Zero when there is no table or it was made for a different grid (a1 / file / rank)."""
+        if not self.use_corrections:
+            return 0.0, 0.0
+        from vision_calibrate import CORR_FILE
+        try:
+            mt = os.path.getmtime(CORR_FILE)
+        except OSError:
+            return 0.0, 0.0
+        if self._corr[0] != mt:
+            try:
+                with open(CORR_FILE) as fh:
+                    self._corr = (mt, json.load(fh))
+            except (OSError, ValueError):
+                self._corr = (mt, None)
+        t = self._corr[1]
+        if not t:
+            return 0.0, 0.0
+        g = t.get("grid") or {}
+        fv, rv = self.cal.get("fileVec") or [0, 0], self.cal.get("rankVec") or [0, 0]
+        same = (all(abs(a - b) <= 3 for a, b in zip(g.get("a1") or [1e9, 1e9], self.cal["a1"])) and
+                all(abs(a - b) <= 0.05 for a, b in zip(g.get("fileVec") or [1e9, 1e9], fv)) and
+                all(abs(a - b) <= 0.05 for a, b in zip(g.get("rankVec") or [1e9, 1e9], rv)))
+        if not same:
+            return 0.0, 0.0
+        f, r = min(7.0, max(0.0, float(f))), min(7.0, max(0.0, float(r)))
+        f0, r0 = min(6, int(f)), min(6, int(r))
+        u, v = f - f0, r - r0
+        out = []
+        for key in ("dx", "dy"):
+            m = t[key]
+            q = [[m[f0][r0], m[f0][r0 + 1]], [m[f0 + 1][r0], m[f0 + 1][r0 + 1]]]
+            if any(val is None for row in q for val in row):
+                return 0.0, 0.0
+            out.append((1 - u) * ((1 - v) * q[0][0] + v * q[0][1]) + u * ((1 - v) * q[1][0] + v * q[1][1]))
+        return out[0], out[1]
+
+    def square_to_mat_mm(self, square_name_or_int):
+        """Mat (x, y) mm of a square's centre (the camera check's frame: cell (col, row) is centred
+        at ((col + .5) * 50, (row + .5) * 50))."""
+        from board_vision import square_to_cell
+        sq = chess.parse_square(square_name_or_int) if isinstance(square_name_or_int, str) else square_name_or_int
+        col, row = square_to_cell(chess.square_file(sq), chess.square_rank(sq), self.rotation())
+        return ((col + 0.5) * CELL_MM, (row + 0.5) * CELL_MM)
 
     def square_to_steps(self, square_name_or_int):
         """Machine (x, y) in steps of a square's centre, e.g. 'e2' or chess.E2."""
@@ -239,14 +295,18 @@ class ArmKinematics:
 
         waypoints = []
 
-        def pick(x, y, name):
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": f"Hover above {name}"})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_pick, "gripper": "GRIP", "desc": f"Lower and GRIP piece at {name}"})
+        def pick(x, y, name, mat=None):
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": f"Hover above {name}",
+                              "mat": mat})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_pick, "gripper": "GRIP", "desc": f"Lower and GRIP piece at {name}",
+                              "mat": mat})
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": "Lift piece to safe travel height"})
 
-        def place(x, y, name):
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": f"Transit above {name}"})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_place, "gripper": "OPEN", "desc": f"Place and RELEASE piece at {name}"})
+        def place(x, y, name, mat=None):
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": f"Transit above {name}",
+                              "mat": mat})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_place, "gripper": "OPEN", "desc": f"Place and RELEASE piece at {name}",
+                              "mat": mat})
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": "Clear piece"})
 
         from_sq, to_sq = move.from_square, move.to_square
@@ -260,12 +320,12 @@ class ArmKinematics:
             else:
                 cap_sq = to_sq
             slot = 32 - len(board.piece_map())   # pieces already off the board
-            pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq))
+            pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq), self.square_to_mat_mm(cap_sq))
             place(*self.capture_slot_to_steps(slot), f"capture slot {slot}")
 
         # STEP 2 + 3: the moving piece
-        pick(*self.square_to_steps(from_sq), from_name)
-        place(*self.square_to_steps(to_sq), to_name)
+        pick(*self.square_to_steps(from_sq), from_name, self.square_to_mat_mm(from_sq))
+        place(*self.square_to_steps(to_sq), to_name, self.square_to_mat_mm(to_sq))
         if move.promotion:
             waypoints[-1]["desc"] += f" (promotion: swap it for a {chess.piece_name(move.promotion)} by hand)"
 
@@ -275,8 +335,8 @@ class ArmKinematics:
                 chess.G1: (chess.H1, chess.F1), chess.C1: (chess.A1, chess.D1),
                 chess.G8: (chess.H8, chess.F8), chess.C8: (chess.A8, chess.D8),
             }[to_sq]
-            pick(*self.square_to_steps(rook_from), f"rook on {chess.square_name(rook_from)}")
-            place(*self.square_to_steps(rook_to), chess.square_name(rook_to))
+            pick(*self.square_to_steps(rook_from), f"rook on {chess.square_name(rook_from)}", self.square_to_mat_mm(rook_from))
+            place(*self.square_to_steps(rook_to), chess.square_name(rook_to), self.square_to_mat_mm(rook_to))
 
         # STEP 5: park
         px, py = self.cal["park"]
@@ -301,6 +361,7 @@ class ArmKinematics:
 
         z_travel = self.cal["zTravel"]
         grip = None
+        waypoints = [dict(p) for p in waypoints]
         for i, pt in enumerate(waypoints):
             if on_step:
                 on_step(i, pt)
@@ -311,10 +372,98 @@ class ArmKinematics:
             self._move(x=pt["x"], y=pt["y"])
             if not lifting:
                 self._move(z=pt["z"])
+            if pt.get("mat"):                         # camera check: hovering, and again once lowered
+                ox, oy = pt["x"], pt["y"]
+                nx, ny = self.vision_fix(ox, oy, pt["mat"], pt["z"], pt["desc"])
+                for q in waypoints[i:]:              # the lower / lift above the same square follow the nudge
+                    if (q["x"], q["y"]) != (ox, oy):
+                        break
+                    q["x"], q["y"] = nx, ny
             if pt["gripper"] != grip:
                 g.grip("close" if pt["gripper"] == "GRIP" else "open")
                 time.sleep(0.25)   # let the jaws settle before lifting
                 grip = pt["gripper"]
+
+    def vision_fix(self, x, y, target_mm, z, what=""):
+        """With the gantry stopped at (x, y) steps over a square whose centre is target_mm on the
+        mat: the camera measures where the jaws really are and the gantry is nudged by the
+        difference (config.VISION_PASSES times at most). Returns the (x, y) steps it ends at.
+        Nothing moves when the camera is off, the marker is hidden, the height is not taught
+        at this Z (logged only), or the error is implausibly large."""
+        vis = self.vision_fn() if self.vision_fn else None
+        if vis is None or not getattr(config, "VISION_CORRECT", False):
+            return x, y
+        lo, hi = getattr(config, "VISION_MIN_MM", 0.5), getattr(config, "VISION_MAX_MM", 25.0)
+        tx, ty = float(target_mm[0]), float(target_mm[1])
+        for n in range(max(1, int(getattr(config, "VISION_PASSES", 4)))):
+            time.sleep(getattr(config, "VISION_SETTLE_S", 0.3))
+            try:
+                r = vis.measure(z)
+            except Exception as e:
+                r = {"error": f"{type(e).__name__}: {e}"}
+            entry = {"what": what, "pass": n + 1, "steps": [x, y], "target": [tx, ty], "t": time.time()}
+            if "error" in r:
+                entry["result"] = "skipped: " + r["error"]
+                self._vlog(entry)
+                break
+            ex, ey = tx - r["mat"][0], ty - r["mat"][1]
+            d = math.hypot(ex, ey)
+            entry.update(seen=r["mat"], err_mm=[round(ex, 2), round(ey, 2)], dist_mm=round(d, 2))
+            if not r["trusted"]:
+                entry["result"] = "measured only: teach the marker height at this Z first"
+                self._vlog(entry)
+                break
+            if d < lo:
+                entry["result"] = "on target"
+                self._vlog(entry)
+                break
+            if d > hi:
+                entry["result"] = f"not moved: {d:.1f} mm is more than VISION_MAX_MM ({hi})"
+                self._vlog(entry)
+                break
+            nx, ny = self._mm_delta_to_steps(tx, ty, ex, ey)
+            nx, ny = x + nx, y + ny
+            entry["result"] = f"nudged to {nx}, {ny}"
+            self._vlog(entry)
+            self._move(x=nx, y=ny)
+            x, y = nx, ny
+        return x, y
+
+    def _mm_delta_to_steps(self, tx, ty, ex, ey):
+        """Steps that move the jaws by (ex, ey) mm on the mat near (tx, ty), from the calibration."""
+        c, r = tx / CELL_MM - 0.5, ty / CELL_MM - 0.5
+        f0, r0 = self._file_rank_of_cell(c, r)
+        f1, r1 = self._file_rank_of_cell(c + ex / CELL_MM, r + ey / CELL_MM)
+        fv, rv = self._vectors()
+        df, dr = f1 - f0, r1 - r0
+        return int(round(df * fv[0] + dr * rv[0])), int(round(df * fv[1] + dr * rv[1]))
+
+    def _vlog(self, entry):
+        print(f"  [camera] {entry.get('what', '')} pass {entry['pass']}: "
+              + (f"error {entry['err_mm']} mm - " if "err_mm" in entry else "") + entry["result"])
+        self.vision_log = (self.vision_log + [entry])[-20:]
+
+    def _approach(self, x, y, pos):
+        """The point to stop at first so X / Y arrive at (x, y) travelling towards larger
+        step counts, or None when the move already does (see config.BACKLASH_APPROACH_MM).
+        An axis that does not move keeps the side it last arrived from."""
+        mm = getattr(config, "BACKLASH_APPROACH_MM", 0) or 0
+        if mm <= 0 or pos is None:
+            return None
+        spm = (self.cal.get("spm") or [])[:2]
+        spm = [float(v) if v else 50.0 for v in (list(spm) + [50.0, 50.0])[:2]]
+        pre, need = [], False
+        for w, p, k in ((x, pos[0], spm[0]), (y, pos[1], spm[1])):
+            if w is None or w == p:
+                pre.append(None)
+                continue
+            d = int(round(mm * k))
+            if w > p and w - p >= d:          # already coming up from far enough below
+                pre.append(None)
+                continue
+            pre.append(max(0, w - d))
+            need = True
+        return pre if need else None
 
     def _move(self, x=None, y=None, z=None):
         from gantry import GantryError
@@ -323,6 +472,10 @@ class ArmKinematics:
         st = self.gantry.status
         if st and all(w is None or w == p for w, p in zip(want, st["pos"])):
             return
+        if z is None and (x is not None or y is not None):
+            pre = self._approach(x, y, st and st["pos"])
+            if pre:
+                self.gantry.move(x=pre[0], y=pre[1])
         self.gantry.move(x=x, y=y, z=z)
         pos = self.gantry.status["pos"]
         for axis, w, p in zip("XYZ", want, pos):

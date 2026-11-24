@@ -1,0 +1,15 @@
+{
+  "date": "2026-11-24 10:31",
+  "marker": 6,
+  "rotation": 0,
+  "offset_mm": [
+    14.58,
+    6.15
+  ],
+  "offset_spread_mm": 0.43,
+  "steps_per_mm": [
+    47.924,
+    47.592
+  ],
+  "zPick": 0
+}

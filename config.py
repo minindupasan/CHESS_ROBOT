@@ -47,3 +47,19 @@ WEB_PORT = 5000
 # picks and places it, then plays its own reply. False: the player moves on the mat
 # and the camera works out which move it was.
 ROBOT_MOVES_PLAYER = True
+
+# Backlash: every X / Y stop finishes with the gantry travelling towards larger step
+# counts, coming in from this far below the target (mm). The belts' slack then sits
+# the same way on every square, so a1 / h8 from the touch-off hold everywhere.
+# 0 = go straight there. Keep it larger than the measured backlash (X ~1.9, Y ~1.0 mm).
+BACKLASH_APPROACH_MM = 3.0
+
+# Camera check before each pick and drop: with the gripper hovering over the square, the
+# camera finds the gripper marker (ID 6), works out where the jaws really are, and nudges
+# the gantry by the difference (vision_correct.py). Needs the marker height taught at the
+# travel height first (POST /api/vision/teach at a1 and h8); until then it only logs.
+VISION_CORRECT = True
+VISION_PASSES = 4            # measure-and-nudge rounds at most
+VISION_MIN_MM = 0.5          # closer than this counts as on target
+VISION_MAX_MM = 25.0         # a bigger error is not trusted (marker misread): no nudge
+VISION_SETTLE_S = 0.3        # wait after stopping before the camera looks
