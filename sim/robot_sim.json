@@ -123,9 +123,9 @@
   "parts": "robot_parts.npz",
   "_axes": "CAD X = machine X (along the 8 mm shafts, the frame's length) = mat +x; CAD Y = machine Y (along the 20x20 bridge profile) = mat -y; CAD Z = up.",
   "finger_cad": [
-   714.2,
-   -192.4,
-   -467.6
+   657.294,
+   -192.608,
+   -474.811
   ],
   "_pose": "X position (steps) the CAD file has the bridge at. Y and Z of the CAD pose follow from the frame (the bridge must sit on the rails).",
   "groups": {
@@ -423,78 +423,33 @@
    },
    "_screw_stop": "the lead screw ends at the T8 nut's bottom with the Z slide on the bottom switch (does not hang over the servo top at Z home)"
   },
-  "_finger_cad": "Jaw centre in the CAD (midway between the two finger tips, at their bottom): the point that must land on a square's centre. The markers' offsets are measured from it.",
+  "_finger_cad": "Jaw centre in the CAD (midway between the two jaws, at their tips' bottom; gripper_body.json's tcp_cad + the gripper's translation): the point that must land on a square's centre. The markers' offsets are measured from it.",
   "gripper": {
-   "_about": "The real printed gripper (gripper_real.stl, from Downloads/Gripper.stl) replaces the CAD 'Gripper v1' linkage; rotation / translation put it on the CAD one (fitted on the gears, 1.3 mm median). The CAD servo block (servo_box, CAD frame) is kept as the servo body.",
-   "stl": "gripper_real.stl",
-   "rotation": [
-    [
-     0.0,
-     1.0,
-     0.0
-    ],
-    [
-     -1.0,
-     0.0,
-     0.0
-    ],
-    [
-     0.0,
-     0.0,
-     1.0
-    ]
-   ],
+   "_about": "The gripper from its own STEP ('gripper assembly.step', tools/gripper_from_step.py): meshes per role in gripper_parts.npz (CAD frame), linkage pivots in gripper_body.json's rig. It replaces the robot CAD's 'Gripper v1' and 'Gripper Extender'.",
+   "parts_npz": "gripper_parts.npz",
+   "body": "../gripper_body.json",
    "translation": [
-    680.661,
-    -209.432,
-    -428.666
-   ],
-   "servo_box": [
-    661.3,
-    -207.6,
-    -379.6,
-    698.5,
-    -165.7,
-    -360.7
-   ],
-   "servo_move": [
-    7.1,
-    -2.03,
+    -48.92,
+    -2.25,
     0.0
    ],
-   "_mount": "gripper's two M3 top holes (18 mm apart) centred on the extender's bottom flange holes; servo_move and finger_cad moved with it"
+   "closed_gap_mm": 3.0,
+   "crank_open_deg": 0.0,
+   "_crank_open_deg": "crank angle of the widest opening the servo gives: the CAD's pose (43.7 mm between the jaws)",
+   "_translation": "extender (and the gripper on it) remounted under the Z-slide plate's tab (plate in its CAD orientation): its two top M3 holes (15 mm apart, CAD 704.71 / 719.71, -190.36) centred on the tab's two holes (18 mm apart, CAD 654.29 / 672.29, -192.61)"
   },
-  "moves": [
-   {
-    "prefix": "Component44",
-    "rotate_z": 180,
-    "about": [
-     688.79,
-     -192.61
-    ],
-    "_why": "Z-slide plate turned 180 deg about the lead screw so its tab sits over the gripper extender"
-   },
-   {
-    "prefix": "Gripper Extender",
-    "translate": [
-     1.92,
-     -2.65,
-     0
-    ],
-    "_why": "extender centred on the plate tab's two screw holes (its top flange against the plate)"
-   }
-  ]
+  "moves": []
  },
  "markers": {
-  "_about": "Gripper ArUco stickers centred on the servo body: ID 4 on its back (facing the camera, -x), ID 6 on its top. offset = marker centre minus the jaw centre (mat x, y, h mm); x_axis = corner 0 -> 1, y_axis = corner 3 -> 0, as mat (x, y, h) directions.",
-  "size": 22.5,
+  "_about": "Gripper ArUco plates from gripper_body.json (the gripper's CAD): ID 6 on the servo's top, ID 4 on its back and ID 5 (the sim's choice; the real one is learned) on the extender, both facing the camera (-x). offset = marker centre minus the jaw centre (mat x, y, h mm); x_axis = corner 0 -> 1, y_axis = corner 3 -> 0, as mat (x, y, h) directions. size = black square: a 25 mm plate holding a marker with a one-cell white border.",
+  "size": 18.75,
   "list": [
    {
     "id": 6,
     "offset": [
-     -27.2,
-     -3.67,
-     107.4
+     -35.2,
+     -3.48,
+     115.634
     ],
     "x_axis": [
      1,
@@ -510,9 +465,27 @@
    {
     "id": 4,
     "offset": [
-     -45.6,
-     -3.72,
-     97.4
+     -50.4,
+     -3.48,
+     101.134
+    ],
+    "x_axis": [
+     0,
+     0,
+     -1
+    ],
+    "y_axis": [
+     0,
+     1,
+     0
+    ]
+   },
+   {
+    "id": 5,
+    "offset": [
+     1.0,
+     -0.0,
+     166.134
     ],
     "x_axis": [
      0,

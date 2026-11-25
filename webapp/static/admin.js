@@ -588,7 +588,8 @@
     check: ['accent', 'Checking'], done: ['good', 'Done'], stopped: ['neutral', 'Stopped'], failed: ['crit', 'Failed'] };
   function CamCalCard(p) {
     var st = useState({}), vs = useState({}), seq = useState(0), busy = useState('');
-    var o = useState({ squares: 'all', lift: false, table: true, tol: 0.3, teach: 'a1' });
+    var Z_LOW = 13600;   // fixed lowest Z of the sweep = the height the board is calibrated at (vision_calibrate.SWEEP_Z_LOW)
+    var o = useState({ squares: 'all', lift: false, table: true, tol: 0.3, levels: 4, forget: false, extId: '' });
     var v = o[0];
     function setO(k, x) { var n = Object.assign({}, v); n[k] = x; o[1](n); }
     var s = st[0], vi = vs[0], running = !!s.running;
@@ -616,17 +617,53 @@
         .catch(function (e) { A.toast(e.message, 'crit'); return null; })
         .then(function (r) { busy[1](''); again(); return r; });
     }
+    function fitMsg(f) {
+      if (!f) return '';
+      return f.ok ? 'model ready: tips ' + f.h0_mm + ' mm at Z 0 (±' + f.h0_std_mm + '), ' + f.rms_px + ' px RMS'
+        : (f.why || 'model not ready');
+    }
     function teach(sq) {
       run('teach', A.api.post('/api/vision/teach', { square: sq }), function (r) {
-        A.toast(r.fitted ? 'Taught ' + r.squares.join(' + ') + ': marker ' + r.height_mm + ' mm high, fit ' + r.rms_mm + ' mm'
-          : 'Taught ' + sq + ' (offset only) - now teach a square far away at the same height', r.fitted ? 'good' : 'warn');
+        A.toast('Taught ' + sq + ' (' + (r.seen || []).join(' + ') + '): ' + fitMsg(r.fit), r.fitted ? 'good' : 'warn');
       });
     }
+    function measure() {
+      run('measure', A.api.post('/api/vision/measure', {}), function (r) {
+        if (r.error) { A.toast(r.error, 'warn'); return; }
+        A.toast('Jaws at ' + r.mat[0].toFixed(1) + ', ' + r.mat[1].toFixed(1) + ' mm, tips ' + r.height_mm + ' mm high (' + r.markers.join(' + ') + ')' +
+          (r.trusted ? '' : ' - not calibrated yet'), r.trusted ? 'good' : 'warn');
+      });
+    }
+    function refit() { run('fit', A.api.post('/api/vision/fit', {}), function (r) { A.toast(fitMsg(r), r.ok ? 'good' : 'warn'); }); }
+    function forget() {
+      if (!window.confirm('Forget every gripper picture logged so far?\n\nDo this after changing the gripper or moving a marker; then run the model sweep again.')) return;
+      run('forget', A.api.post('/api/vision/forget', {}));
+    }
+    function setExt() { run('ids', A.api.post('/api/vision/ids', { extender: v.extId === '' ? null : +v.extId })); }
     function centre() {
       run('centre', A.api.post('/api/vision/center', {}), function (r) {
         var last = r.log && r.log[r.log.length - 1];
         A.toast(last ? last.what + ': ' + last.result : 'done', last && /on target|nudged/.test(last.result) ? 'good' : 'warn');
       });
+    }
+    function sweepText() {
+      var n = +v.levels;
+      return 'The gripper goes to ' + (n > 1 ? n + ' heights, from the travel height down to Z ' + Z_LOW : 'Z ' + Z_LOW) +
+        '. At each height Z moves once and it visits a1, h1, h8, a8, d4 and e5 there, no lifting between squares, while the camera watches its markers.';
+    }
+    function auto() {
+      if (!(+v.levels >= 2)) { A.toast('Heights: 2 or more (the jaw height comes from the parallax between heights)', 'warn'); return; }
+      var n = v.squares === 'all' ? 64 : 9;
+      if (!window.confirm('Run the whole camera calibration on the REAL robot?\n\nIt first homes all axes (Z first; this also clears an alarm).\n\n' + sweepText() +
+        '\n\nThen, if the gripper model fits, it centres the jaws on ' + n + ' squares at Z ' + Z_LOW + ' and writes the new calibration to the Uno.' +
+        '\n\nThe board must be CLEAR.')) return;
+      run('auto', A.api.post('/api/vision/calibrate', { mode: 'auto', levels: +v.levels, forget: v.forget,
+        squares: v.squares, table: v.table, tol_mm: +v.tol, lift: false }));
+    }
+    function sweep() {
+      if (!(+v.levels >= 2)) { A.toast('Heights: 2 or more (the jaw height comes from the parallax between heights)', 'warn'); return; }
+      if (!window.confirm('Run only the model sweep on the REAL robot?\n\nIt first homes all axes (Z first; this also clears an alarm).\n\n' + sweepText() + '\n\nThe board must be CLEAR.')) return;
+      run('sweep', A.api.post('/api/vision/calibrate', { mode: 'model', levels: +v.levels, forget: v.forget }));
     }
     function start() {
       var n = v.squares === 'all' ? 64 : 9;
@@ -637,26 +674,59 @@
     }
     function stop() { A.api.post('/api/vision/calibrate/stop', {}).then(again); }
     var ph = CAM_PHASE[s.phase] || (running ? ['accent', s.phase] : CAM_PHASE.idle);
-    var levels = vi.levels || [], taught = vi.taught || [], res = s.result, pr = s.progress || [0, 0];
-    var trusted = !!vi.trusted_here;
+    var f = vi.fit || null, mdl = vi.model || {}, mk = vi.markers || [], taught = vi.taught || [], res = s.result, pr = s.progress || [0, 0];
+    var trusted = !!vi.trusted_here, dis = !real || running || !!busy[0] || !!p.busy;
+    var last = vi.last;
+    var kv = function (rows) {
+      return h('div', { className: 'adm-kv', style: { marginTop: 8 } }, rows.filter(Boolean).map(function (r) {
+        return [h('span', { key: r[0] }, r[0]), h('span', { key: r[0] + 'v' }, String(r[1]))];
+      }));
+    };
     return h(C.Card, { index: '14', className: 'adm-calcard', eyebrow: 'Closed loop', title: 'Camera calibration', order: 14,
       actions: h(C.Badge, { tone: ph[0] }, ph[1]) },
-      h('p', { className: 'adm-hint' }, 'The camera watches the gripper marker (#6) and nudges the jaws onto each square\'s centre, then fits the board ',
-        'calibration to where they really sat and keeps a per-square correction. ',
-        real ? h('b', null, 'Real robot only. Teach the camera at the working height first.') : h('b', null, 'Switch to the real robot to use it.')),
+      h('p', { className: 'adm-hint' }, 'The camera tracks every gripper marker as one rigid body (positions from the gripper\'s CAD, gripper_body.json) and works out where the jaw centre is in 3D, ',
+        'then nudges it onto each square\'s centre. ',
+        real ? h('b', null, 'Real robot only.') : h('b', null, 'Switch to the real robot to use it.')),
 
-      h('div', { className: 'adm-mini', style: { marginTop: 12 } }, '1 · Teach the camera (jaws centred by hand at the working height)'),
+      h('div', { className: 'adm-mini', style: { marginTop: 12 } }, '1 · Gripper model'),
       h('div', { className: 'adm-row', style: { marginTop: 6, gap: 6, flexWrap: 'wrap' } },
-        h(C.Button, { size: 'sm', variant: 'secondary', disabled: !real || running || !!busy[0], onClick: function () { teach('a1'); } }, 'Jaws on a1 ✓'),
-        h(C.Button, { size: 'sm', variant: 'secondary', disabled: !real || running || !!busy[0], onClick: function () { teach('h8'); } }, 'Jaws on h8 ✓'),
+        mk.map(function (m) {
+          return h(C.Badge, { key: m.role, tone: m.id == null ? 'warn' : 'neutral' }, m.role + ' #' + (m.id == null ? '?' : m.id));
+        }),
         h('span', { className: 'adm__sp' }),
-        h(C.Badge, { tone: trusted ? 'good' : 'warn' }, trusted ? 'taught at this height' : 'not taught at this height'),
-        vi.z != null ? h('span', { className: 'adm-hint' }, 'Z ' + vi.z) : null),
-      levels.length ? h('div', { className: 'adm-hint', style: { marginTop: 6 } }, 'Marker height: ' + levels.map(function (l) {
-        return 'Z ' + l.z + ' → ' + (+l.height_mm).toFixed(1) + ' mm';
-      }).join(' · ') + (taught.length ? '  ·  taught: ' + taught.map(function (t) { return t.square + ' @Z' + t.z; }).join(', ') : '')) : null,
+        h(C.Badge, { tone: f && f.ok ? (trusted ? 'good' : 'warn') : 'warn' },
+          f && f.ok ? (trusted ? 'calibrated at this Z' : 'outside the calibrated Z range') : 'not calibrated')),
+      kv([
+        ['jaw tips at Z 0', mdl.h0 == null ? '–' : (+mdl.h0).toFixed(1) + ' mm above the mat' + (f && f.h0_std_mm != null ? ' (±' + f.h0_std_mm + ')' : '')],
+        ['Z steps per mm', mdl.mm_per_step ? (1 / mdl.mm_per_step).toFixed(2) : '–'],
+        vi.z_touch != null ? ['tips would touch the mat', 'Z ' + vi.z_touch] : null,
+        vi.z != null ? ['here', 'Z ' + vi.z + (vi.tcp_h_here != null ? ' · tips ' + vi.tcp_h_here + ' mm above the mat' : '')] : null,
+        f ? ['fit', f.n_obs + ' pictures at ' + f.n_sites + ' places · ' + f.rms_px + ' px RMS · tilt ' + f.tilt_deg + '° · ' + f.multi_marker_pictures + ' with 2+ markers'] : null,
+        ['taught', (taught.length ? taught.map(function (t) { return (t.square || '?') + ' @Z' + t.z; }).join(', ') : 'none') + (f && f.n_touch ? ' · touch ✓' : '')],
+        last ? ['last look', last.error ? last.error : (last.mat[0].toFixed(1) + ', ' + last.mat[1].toFixed(1) + ' mm · ' + (last.markers || []).join(' + '))] : null
+      ]),
+      f && !f.ok && f.why ? h('div', { className: 'adm-hint', style: { marginTop: 6 } }, 'Next: ' + f.why) : null,
+      h('div', { className: 'adm-row', style: { marginTop: 10, gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' } },
+        h(C.Field, { label: 'Lowest Z', unit: 'steps', type: 'number', value: Z_LOW, disabled: true }),
+        h(C.Field, { label: 'Heights', type: 'number', min: 2, value: v.levels, disabled: running, onChange: function (e) { setO('levels', e.target.value); } }),
+        h(C.Toggle, { checked: v.forget, disabled: running, onChange: function () { setO('forget', !v.forget); }, label: 'Forget older pictures', hint: 'New gripper or a moved marker' })),
+      h('div', { className: 'adm-row', style: { marginTop: 8, gap: 6, flexWrap: 'wrap' } },
+        h(C.Button, { size: 'sm', variant: 'primary', disabled: dis, onClick: auto }, busy[0] === 'auto' ? 'Starting…' : 'Run camera calibration'),
+        h(C.Button, { size: 'sm', variant: 'secondary', disabled: dis, onClick: sweep }, busy[0] === 'sweep' ? 'Starting…' : 'Model sweep only')),
+      h('div', { className: 'adm-row', style: { marginTop: 6, gap: 6, flexWrap: 'wrap' } },
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: measure }, busy[0] === 'measure' ? 'Looking…' : 'Measure now'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: running || !!busy[0], onClick: refit }, busy[0] === 'fit' ? 'Fitting…' : 'Refit'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: running || !!busy[0], onClick: forget }, 'Forget pictures'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: function () { teach('a1'); } }, 'Jaws on a1 ✓'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: function () { teach('h8'); } }, 'Jaws on h8 ✓'),
+        h('span', { className: 'adm__sp' }),
+        h(C.Field, { label: 'Extender ID', type: 'number', value: v.extId, placeholder: 'learn', disabled: running, onChange: function (e) { setO('extId', e.target.value); } }),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: running || !!busy[0], onClick: setExt }, 'Set')),
+      h('p', { className: 'adm-hint', style: { marginTop: 6 } }, 'Board clear: press Run camera calibration. It homes all axes first (no need to unlock or home by hand), then sweeps the gripper through the heights down to Z ' + Z_LOW +
+        ' (one height at a time, no lifting), fits the gripper model (marker IDs, tilt, Z scale, jaw height from the parallax between heights), then calibrates the board at Z ' + Z_LOW +
+        ' with the options below. Heights: 2 or more (4 is a good default). Jaws on a1 / h8 are optional: centre the jaws on that square by eye and press to fine-tune the jaw offset.'),
 
-      h('div', { className: 'adm-mini', style: { marginTop: 14 } }, '2 · Calibrate'),
+      h('div', { className: 'adm-mini', style: { marginTop: 14 } }, '2 · Calibrate the board'),
       h('div', { className: 'adm-stack', style: { marginTop: 6, gap: 10 } },
         h('div', { className: 'adm-row' }, h('span', { className: 'adm-mini' }, 'Squares'),
           h(C.SegmentedControl, { label: 'Squares', options: [{ value: 'all', label: 'All 64' }, { value: 'grid', label: '3 × 3 grid' }], value: v.squares,
@@ -666,24 +736,22 @@
         h(C.Field, { label: 'Centre within', unit: 'mm', type: 'number', value: v.tol, disabled: running, onChange: function (e) { setO('tol', e.target.value); } })),
       h('div', { className: 'adm-row', style: { marginTop: 14 } },
         running ? h(C.Button, { variant: 'danger', onClick: stop }, 'Stop')
-          : h(C.Button, { variant: 'primary', onClick: start, disabled: !real || !trusted || !!busy[0] || !!p.busy }, 'Calibrate with the camera'),
-        h(C.Button, { variant: 'ghost', onClick: centre, disabled: !real || running || !!busy[0] || !!p.busy }, busy[0] === 'centre' ? 'Centring…' : 'Centre here'),
+          : h(C.Button, { variant: 'secondary', onClick: start, disabled: dis || !trusted }, 'Board only, at this Z'),
+        h(C.Button, { variant: 'ghost', onClick: centre, disabled: dis }, busy[0] === 'centre' ? 'Centring…' : 'Centre here'),
         h('span', { className: 'adm__sp' }),
-        running || pr[1] ? h('span', { className: 'adm-hint' }, pr[0] + ' / ' + pr[1] + ' squares') : null),
+        running || pr[1] ? h('span', { className: 'adm-hint' }, pr[0] + ' / ' + pr[1] + (res && res.mode === 'model' || /Z /.test(s.phase || '') ? ' stops' : ' squares')) : null),
       running && pr[1] ? h('div', { style: { marginTop: 8, height: 6, borderRadius: 3, background: 'var(--line, rgba(127,127,127,.25))', overflow: 'hidden' } },
         h('div', { style: { width: (100 * pr[0] / pr[1]) + '%', height: '100%', background: 'var(--accent, #4a8)', transition: 'width .3s' } })) : null,
       (s.lines || []).length ? h('div', { className: 'adm-results adm-callog', ref: logRef }, s.lines.map(function (t, i) {
-        var cls = /^✖|fail|error|not in view/i.test(t) ? 'bad' : /^✔|saved/i.test(t) ? 'ok' : /^■|^Camera calibration|^grid fit|^check/.test(t) ? 'head' : '';
+        var cls = /^✖|fail|error|not in view|^next/i.test(t) ? 'bad' : /^✔|saved/i.test(t) ? 'ok' : /^■|^Camera calibration|^Model sweep|^grid fit|^fit:|^check/.test(t) ? 'head' : '';
         return h('div', { key: i, className: cls }, t);
       })) : null,
-      res && !running ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+      res && !running && res.mode !== 'model' ? kv(
         [['squares', res.squares], ['fit RMS', res.fit_rms_mm + ' mm'], ['fit worst', res.fit_worst_mm + ' mm'],
          ['repeatability', res.repeatability_mm == null ? '–' : res.repeatability_mm + ' mm'], ['axis angle', res.angle_deg + '°'],
          ['open-loop check', Object.keys(res.check_mm || {}).map(function (k) { return k + ' ' + res.check_mm[k]; }).join(' · ') + ' mm'],
          ['a1 / h8', JSON.stringify(res.new.a1) + ' / ' + JSON.stringify(res.new.h8)], ['was', JSON.stringify(res.old.a1) + ' / ' + JSON.stringify(res.old.h8)],
-         ['per-square table', res.table ? 'saved' : 'no']].map(function (kv) {
-          return [h('span', { key: kv[0] }, kv[0]), h('span', { key: kv[0] + 'v' }, String(kv[1]))];
-        })) : null);
+         ['per-square table', res.table ? 'saved' : 'no']]) : null);
   }
 
   /* ------------------------------------------------------------ ArUco detector */
@@ -708,7 +776,7 @@
           : live[0] ? h('img', { src: '/aruco.mjpg', alt: 'ArUco markers in the camera picture' })
           : h('div', { className: 'app-live__nocam' }, h('b', null, 'Markers'), h('span', null, 'Turn on Live to see every marker outlined, or press Detect.'))),
       h('div', { className: 'adm-row', style: { marginTop: 10, gap: 6 } },
-        h(C.Badge, { tone: 'accent' }, 'corner 0–3'), h(C.Badge, { tone: 'good' }, 'gripper 4 · 6'),
+        h(C.Badge, { tone: 'accent' }, 'corner 0–3'), h(C.Badge, { tone: 'good' }, 'gripper 4 · 6 · extender'),
         r ? h(C.Badge, { tone: r.mat ? 'good' : 'warn' }, r.mat ? 'mat located' : 'mat not located (need 3 corners)') : null,
         r && r.camera_height_mm ? h('span', { className: 'adm-hint' }, 'camera ' + Math.round(r.camera_height_mm) + ' mm above the mat') : null),
       r ? (ms.length ? h('table', { className: 'adm-table' },

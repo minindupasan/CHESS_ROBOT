@@ -266,9 +266,21 @@ def _intrinsics(w, h, calib):
     return _intr[key]
 
 
-def aruco_detect(frame, calib, board_ids=(0, 1, 2, 3), gripper_ids=(6, 4), board_size=41.9, gripper_size=22.5):
+def _gripper_ids():
+    """IDs of the gripper's plates (gripper_body.json + gripper_track.json), or the old two."""
+    try:
+        from gripper_tracker import Model, load_body, load_track
+        ids = tuple(sorted(Model(load_body(), load_track()).role_of))
+        return ids or (6, 4)
+    except Exception:
+        return (6, 4)
+
+
+def aruco_detect(frame, calib, board_ids=(0, 1, 2, 3), gripper_ids=None, board_size=41.9, gripper_size=22.5):
     """Every 4x4_50 marker in the picture: id, pixel corners, centre, and (with the four mat
     corner markers in view) where it is on the mat and how high above it."""
+    if gripper_ids is None:
+        gripper_ids = _gripper_ids()
     import aruco_pose as AP
     import gantry_calibrate as GC
     if _det[0] is None:

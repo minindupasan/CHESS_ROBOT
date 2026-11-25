@@ -1,0 +1,141 @@
+{
+ "_about": "Gripper geometry from the CAD (tools/gripper_from_step.py). centre = marker centre minus the jaw centre, normal = the way the printed face looks; both as mat (x, y, h) mm with the gripper square to the board (CAD X = mat x, CAD Y = mat -y, Z up). The jaw centre (TCP) is midway between the jaws at their tips' bottom. id null = learned from the camera (the one unknown marker that moves with the others).",
+ "source": "gripper assembly.step",
+ "generated": "2026-11-25T01:37:13",
+ "tcp_cad": [
+  706.214,
+  -190.358,
+  -474.811
+ ],
+ "jaws": {
+  "parts": [
+   "Gripper_Component17 v1",
+   "Gripper_Component17 v1"
+  ],
+  "gap_mm": 43.73,
+  "length_mm": 67.08,
+  "width_mm": 21.02,
+  "thick_mm": 17.16
+ },
+ "markers": [
+  {
+   "name": "back",
+   "part": "aruco vert gripper",
+   "id": 4,
+   "plate_mm": 25.0,
+   "centre": [
+    -50.4,
+    -3.48,
+    101.134
+   ],
+   "normal": [
+    -1.0,
+    -0.0,
+    0.0
+   ],
+   "host": "SERVO motor - Copy"
+  },
+  {
+   "name": "extender",
+   "part": "aruco extender",
+   "id": null,
+   "plate_mm": 25.0,
+   "centre": [
+    1.0,
+    -0.0,
+    166.134
+   ],
+   "normal": [
+    -1.0,
+    -0.0,
+    0.0
+   ],
+   "host": "Gripper Extender"
+  },
+  {
+   "name": "top",
+   "part": "aruco hor gripper 1",
+   "id": 6,
+   "plate_mm": 25.0,
+   "centre": [
+    -35.2,
+    -3.48,
+    115.634
+   ],
+   "normal": [
+    0.0,
+    -0.0,
+    1.0
+   ],
+   "host": "SERVO motor - Copy"
+  }
+ ],
+ "rig": {
+  "yc": -190.35823945855188,
+  "servo": {
+   "centre": [
+    -197.83459824093637,
+    -369.7053792626309
+   ],
+   "r": 7.467701918924291
+  },
+  "sides": {
+   "L": {
+    "A": [
+     -203.8582394585386,
+     -389.5018550637376
+    ],
+    "B": [
+     -195.6082394585385,
+     -409.89640090325065
+    ],
+    "C": [
+     -224.3731826142614,
+     -412.74270503350965
+    ],
+    "D": [
+     -216.1231826142614,
+     -433.13725087302277
+    ],
+    "arm_r": 30.999999999999858
+   },
+   "R": {
+    "A": [
+     -176.8582394585385,
+     -389.50185506373793
+    ],
+    "B": [
+     -185.1082394585385,
+     -409.89640090325065
+    ],
+    "C": [
+     -156.34329630281428,
+     -412.7427050335089
+    ],
+    "D": [
+     -164.5932963028144,
+     -433.137250873022
+    ],
+    "arm_r": 30.99999999999999
+   }
+  },
+  "tips": {
+   "L": -212.2238646292535,
+   "R": -168.49261428785024,
+   "z": -474.8109748134161
+  },
+  "roles": [
+   "base",
+   "crankL",
+   "crankR",
+   "extender",
+   "fingerL",
+   "fingerR",
+   "rockerL",
+   "rockerR",
+   "servo",
+   "servo_gear"
+  ],
+  "_about": "CAD (y, z) pivots of the jaw linkage, as sim/gripper_rig.rig(); meshes per role in sim/gripper_parts.npz (CAD frame)"
+ }
+}

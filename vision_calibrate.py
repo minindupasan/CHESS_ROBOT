@@ -14,9 +14,12 @@ Then:
   - a check pass: a few squares revisited open-loop with the new calibration and measured.
 
 The jaws travel at the working height between squares unless `lift` is set, so the board
-has to be clear. The camera's scale comes from the marker height taught at that Z
-(POST /api/vision/teach at a1 and h8 with the jaws centred by hand): teach it there first
-for the best result.
+has to be clear. Where the camera puts the jaws comes from the gripper model
+(gripper_tracker.GripperTracker); calibrate that first.
+
+Mode "model" (opts {"mode": "model", "z_low": steps}) is that model's sweep instead: a few
+squares, several Z levels each, the camera logging every gripper marker it sees, then
+GripperTracker.fit().
 """
 import json
 import math
@@ -31,9 +34,17 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORR_FILE = os.path.join(HERE, "square_corrections.json")
 FILES = "abcdefgh"
+CLOSED_MARGIN_MM = 2.0     # closed-jaw guard: closed tips kept this far above the mat
+SWEEP_Z_LOW = 13600       # lowest Z of the model sweep and the height the board is calibrated at (steps);
+                          # = the Uno's Z travel (soft limit): 3450 full steps, set 2026-11-25 after the bottom
+                          # switch tripped at 3474, x4 since Z went to quarter steps (100 steps/mm) the same day
 
 
 class Stop(Exception):
+    pass
+
+
+class NotSeen(Exception):
     pass
 
 
@@ -59,20 +70,47 @@ class VisionCalibrator:
             if self.running:
                 raise RuntimeError("the camera calibration is already running")
             st = self.link.status
-            if st is None or st["state"] != "IDLE":
+            mode = opts.get("mode")
+            model = mode in ("model", "auto")
+            if st is None:
+                raise RuntimeError("no status from the robot")
+            # the sweep homes all axes itself first (clears an alarm, e.g. a tripped Z switch)
+            if model:
+                if st["state"] not in ("IDLE", "ALARM"):
+                    raise RuntimeError("the robot is moving - wait for it to stop")
+            elif st["state"] != "IDLE":
                 raise RuntimeError("the robot is not idle")
-            if st["homed"] != 7:
+            elif st["homed"] != 7:
                 raise RuntimeError("the robot is not homed - press Home all first")
             if self.link.busy_reason:
                 raise RuntimeError(f"busy - {self.link.busy_reason}")
             z = int(opts.get("z", st["pos"][2]))
-            if not self.vision.trusted_at(z):
-                raise RuntimeError(f"the camera has no taught marker height near Z {z}: "
-                                   "teach a1 and h8 at this height first (POST /api/vision/teach)")
+            if model:
+                z_top = int(self.arm.cal.get("zTravel") or 0)
+                z_low = SWEEP_Z_LOW
+                try:
+                    if int(opts.get("levels", 4)) < 2:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise RuntimeError("heights must be 2 or more: the parallax between heights is what "
+                                       "pins the jaw height (there is no touch step)")
+                if z_low <= z_top + 800:
+                    raise RuntimeError(f"z_low ({z_low}) must be well below the travel height (Z {z_top})")
+                # only a model that fitted knows where the mat is; a rejected fit's height guess
+                # (e.g. from one height) can be tens of mm off and must not block the sweep
+                zf = getattr(self.vision, "z_for_height", None)
+                fit = ((self.vision.status() if hasattr(self.vision, "status") else {}) or {}).get("fit") or {}
+                if fit.get("ok") and zf is not None and zf(5.0) is not None and z_low > zf(5.0):
+                    raise RuntimeError(f"Z {z_low} would put the jaw tips within 5 mm of the mat "
+                                       f"(they touch near Z {zf(0.0)})")
+            elif not self.vision.trusted_at(z):
+                raise RuntimeError(f"the camera's gripper model is not calibrated near Z {z}: run the "
+                                   "camera calibration (model sweep) first")
             self.running, self.phase, self.result, self.error = True, "start", None, None
             self.lines, self._stop = [], threading.Event()
-            self.link.busy_reason = "camera calibration"
-        threading.Thread(target=self._run, args=(dict(opts), z), daemon=True).start()
+            self.link.busy_reason = "camera model sweep" if mode == "model" else "camera calibration"
+        run = {"model": self._run_model, "auto": self._run_auto}.get(mode, self._run)
+        threading.Thread(target=run, args=(dict(opts), z), daemon=True).start()
 
     def stop(self):
         self._stop.set()
@@ -84,6 +122,44 @@ class VisionCalibrator:
     def log(self, msg):
         print("[CamCal] " + msg, flush=True)
         self.lines.append(msg)
+
+    def _set_closed_guard(self, margin_mm=CLOSED_MARGIN_MM):
+        """Tell the Uno how low Z may go with the jaws shut on nothing (firmware 1.19+: it holds Z
+        there while the gripper's closed switch is pressed): closed tips margin_mm above the mat."""
+        zf = getattr(self.vision, "z_for_height", None)
+        z = zf(margin_mm, closed=True) if zf else None
+        if z is None or z <= 0:
+            return
+        try:
+            self.link.cmd(f"set g zclosed {int(z)}")
+            self.link.cmd("save")
+            self.log(f"closed-jaw guard: with the jaws shut, Z stays at or above {int(z)} "
+                     f"(closed tips {margin_mm:g} mm above the mat)")
+        except Exception as e:            # older firmware: no guard
+            self.log(f"closed-jaw guard not set ({e}): flash firmware 1.19 or newer")
+
+    def _home(self):
+        """Home all axes (Z first) so the sweep starts from a fresh reference: a Z that lost
+        steps would send the jaws lower than planned. Logs each axis' switch drift."""
+        st = self.link.status or {}
+        self.phase = "homing"
+        self.log("homing all axes (Z first)" + (" - clears the alarm" if st.get("state") == "ALARM" else ""))
+
+        def axis(text):                      # "Z ok 12" / "Z ok -"
+            p = text.split()
+            drift = p[2] if len(p) > 2 else "-"
+            self.log(f"   {p[0]} homed" + ("" if drift == "-" else f", switch drift {drift} steps"))
+        self.link.home_all(on_line=axis)
+        if self._stop.is_set():
+            raise Stop()
+
+    def _open_jaws(self):
+        """Open the jaws before going low: they clear the mat at SWEEP_Z_LOW when open, but
+        closed jaws reach 20 mm lower and touch the mat ABOVE it (near Z 3300-3380; Z counts
+        down), so closed jaws at SWEEP_Z_LOW would press into the mat."""
+        self.log("opening the jaws (closed ones would hit the mat at the lowest Z)")
+        self.link.grip("open")
+        time.sleep(0.5)
 
     def _check(self):
         if self._stop.is_set():
@@ -103,12 +179,13 @@ class VisionCalibrator:
             arm.cal = __import__("arm_kinematics").load_calibration()
             arm.use_corrections = False          # measure against the plain grid
             squares = self._squares(which)
+            self._open_jaws()
             self.progress = [0, len(squares)]
             self.log(f"Camera calibration at Z {z}: {len(squares)} squares, centre within {tol} mm, "
                      f"{frames} pictures per look, {'lifting' if lift else 'staying low'} between squares")
             spm = np.float64(([*(arm.cal.get('spm') or [])][:2] + [50.0, 50.0])[:2])
 
-            rows = []                            # (file, rank, x, y, residual mm, nudges)
+            rows, skipped = [], []               # (file, rank, x, y, residual mm, nudges); squares not seen
             for k, sq in enumerate(squares):
                 self._check()
                 self.phase = f"square {sq}"
@@ -119,7 +196,15 @@ class VisionCalibrator:
                 arm._move(x=x, y=y)
                 if lift:
                     arm._move(z=z)
-                fx, fy, res, n = self._centre(sq, x, y, z, tol, passes, frames)
+                try:
+                    fx, fy, res, n = self._centre(sq, x, y, z, tol, passes, frames)
+                except NotSeen as e:            # skip it: the grid fit has the other squares
+                    skipped.append(sq)
+                    self.log(f"{sq}: skipped - {e}")
+                    if len(skipped) > max(2, len(squares) // 10):
+                        raise RuntimeError(f"the camera lost the gripper on {len(skipped)} squares "
+                                           f"({', '.join(skipped)}) - is something covering the markers?")
+                    continue
                 rows.append((f, r, fx, fy, res, n))
                 self.progress = [k + 1, len(squares)]
                 self.log(f"{sq}: centred at {fx:.1f}, {fy:.1f} steps "
@@ -223,6 +308,110 @@ class VisionCalibrator:
             self.running = False
             self.link.busy_reason = None
 
+    def _run_auto(self, opts, z_unused):
+        """The whole camera calibration, no hand steps: the model sweep, then (if the model
+        fitted) the board calibration at SWEEP_Z_LOW, where the sweep ends."""
+        if not self._run_model(opts, None, chained=True):
+            self.running = False
+            self.link.busy_reason = None
+            return
+        if not self.vision.trusted_at(SWEEP_Z_LOW):
+            self.log(f"✖ the gripper model is not trusted at Z {SWEEP_Z_LOW}: board not calibrated")
+            self.phase, self.error = "failed", "gripper model not trusted at the calibration height"
+            self.running = False
+            self.link.busy_reason = None
+            return
+        self.log(f"▶ board calibration at Z {SWEEP_Z_LOW}")
+        self._run(opts, SWEEP_Z_LOW)
+
+    def _run_model(self, opts, z_unused, chained=False):
+        """The model sweep: a few squares at several Z levels, logging what the camera sees of
+        the gripper (no nudging), then the fit of the gripper model (GripperTracker.fit).
+
+        Height by height: Z moves once per level and the gripper crosses between the squares at
+        that Z (no pieces on the board, so nothing to lift over); the square order snakes so the
+        next level starts where the last one ended. It ends at the lowest Z (SWEEP_Z_LOW).
+        Returns True when the model fitted."""
+        arm = self.arm
+        ok = False
+        try:
+            sites = [s.lower() for s in (opts.get("squares") if isinstance(opts.get("squares"), list) else None)
+                     or ["a1", "h1", "h8", "a8", "d4", "e5"] if chess.parse_square(s.lower()) is not None]
+            z_top = int(arm.cal.get("zTravel") or 0)
+            z_low = SWEEP_Z_LOW
+            levels = max(1, int(opts.get("levels", 4)))
+            frames = int(opts.get("frames", 5))
+            # levels spread from the travel height down to z_low; one level = z_low only
+            zs = [z_low] if levels == 1 else sorted({int(round(z_top + (z_low - z_top) * i / (levels - 1)))
+                                                     for i in range(levels)})
+            self._home()
+            if opts.get("forget"):
+                self.vision.forget()
+                self.log("older pictures forgotten (new gripper)")
+            self._open_jaws()
+            self.progress = [0, len(sites) * len(zs)]
+            self.log(f"Model sweep: {len(sites)} squares ({', '.join(sites)}) at Z {zs}, {frames} pictures each, "
+                     "one height at a time without lifting between squares. The board must be clear.")
+            if len(zs) == 1:
+                self.log("one height only: the jaw height is not pinned by parallax - use 2 or more heights")
+            n, seen = 0, {}
+            for li, z in enumerate(zs):
+                self._check()
+                self.phase = f"Z {z}"
+                arm._move(z=z)                   # straight up/down, wherever the last level ended
+                for sq in (sites if li % 2 == 0 else sites[::-1]):
+                    self._check()
+                    self.phase = f"{sq} Z {z}"
+                    x, y = arm.square_to_steps(sq)
+                    arm._move(x=x, y=y)          # across at this Z
+                    time.sleep(0.5)
+                    r = self.vision.measure(z, n=frames, log="sweep", site=sq)
+                    for i in r.get("seen_ids") or []:
+                        seen[i] = seen.get(i, 0) + 1
+                    if "mat" in r:
+                        self.log(f"{sq} Z {z}: markers {', '.join(r['markers'])}, jaws seen at "
+                                 f"{r['mat'][0]:.1f}, {r['mat'][1]:.1f} mm (model so far)")
+                    else:
+                        self.log(f"{sq} Z {z}: {r['error']}")
+                    n += 1
+                    self.progress = [n, len(sites) * len(zs)]
+            self._check()
+            self.phase = "fit"
+            self.log("IDs seen on the gripper: " + (", ".join(f"{i} ({c}x)" for i, c in sorted(seen.items())) or "none"))
+            f = self.vision.fit()
+            if f.get("n_obs"):
+                self.log(f"fit: {f['n_obs']} pictures at {f['n_sites']} places, marker centres off the model by "
+                         f"{f['rms_px']} px RMS {f['rms_px_by_marker']}, {f['multi_marker_pictures']} pictures "
+                         f"with 2+ markers; tilt {f['tilt_deg']} deg; jaw tips at Z 0: {f['h0_mm']} mm "
+                         f"(+-{f['h0_std_mm']}), {1 / f['mm_per_step']:.2f} Z steps per mm")
+            if f.get("learned_ids"):
+                self.log(f"learned marker IDs: {f['learned_ids']}")
+            if f.get("plate_offset"):
+                self.log(f"markers found away from their CAD plates (mm x, y, h): {f['plate_offset']}")
+            ok = bool(f.get("ok"))
+            if ok:
+                self.log("✔ the camera's gripper model is ready")
+                self._set_closed_guard()
+            else:
+                self.log("✖ model not ready: " + f.get("why", "the model is not usable yet"))
+                self.phase, self.error = "failed", f.get("why", "the gripper model did not fit")
+            self.result = {"mode": "model", "fit": f, "z_levels": zs, "squares": sites}
+            if ok and not chained:
+                self.phase = "done"
+        except Stop:
+            self.log("■ stopped")
+            self.phase, self.error = "stopped", "stopped"
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.log(f"✖ {type(e).__name__}: {e}")
+            self.phase, self.error = "failed", f"{type(e).__name__}: {e}"
+        finally:
+            if not chained:
+                self.running = False
+                self.link.busy_reason = None
+        return ok
+
     def _squares(self, which):
         if which == "grid":                      # 3 x 3: corners, edge middles, centre
             fs, rs = (0, 3, 7), (0, 3, 7)
@@ -239,7 +428,11 @@ class VisionCalibrator:
     def _look(self, sq, z, frames):
         """(target - jaws) in mat mm, or None when the camera could not see them."""
         time.sleep(0.4)
-        r = self.vision.measure(z, n=frames)
+        for tries in range(3):                   # a frame can miss them (blur, glare): look again
+            r = self.vision.measure(z, n=frames)
+            if "error" not in r:
+                break
+            time.sleep(0.5)
         if "error" in r:
             self.log(f"{sq}: camera - {r['error']}")
             return None
@@ -256,11 +449,11 @@ class VisionCalibrator:
             self._check()
             e = self._look(sq, z, frames)
             if e is None:
-                raise RuntimeError(f"{sq}: the gripper marker is not in view - is something covering it?")
+                raise NotSeen(f"{sq}: no gripper marker in view")
             d = math.hypot(*e)
             if d > 30:
                 raise RuntimeError(f"{sq}: the camera puts the jaws {d:.0f} mm away - a misread or a lost "
-                                   "position; home and check the taught marker height")
+                                   "position; home and check the camera's gripper model")
             if d <= tol or n == passes:
                 break
             dx, dy = arm._mm_delta_to_steps(t[0], t[1], e[0], e[1])

@@ -30,6 +30,8 @@ import time
 import cv2
 import numpy as np
 
+import aruco_pose as AP
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, "gripper_vision.json")
 CALIB = os.path.join(HERE, "camera_calib.npz")
@@ -87,10 +89,9 @@ class GripperVision:
         self.lock = threading.Lock()
         self.last = None                    # the latest measurement, for the dashboard
         self._K = None
-        p = cv2.aruco.DetectorParameters()
-        p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        p.cornerRefinementWinSize = 4
-        self.det = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50), p)
+        self.det = AP.make_detector(cornerRefinementMethod=cv2.aruco.CORNER_REFINE_SUBPIX,
+                                    cornerRefinementWinSize=4,
+                                    minMarkerDistanceRate=0.01)   # the top marker sits close to the back one
 
     # ---------- camera geometry ----------
     def _intrinsics(self):

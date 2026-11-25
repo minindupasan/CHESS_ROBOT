@@ -151,13 +151,37 @@ class World:
         return [0.55, 0.55, 0.57]
 
     def gripper_rig(self):
-        """The real gripper (STL, CAD frame): vertices, faces and its linkage (sim/gripper_rig.py)."""
+        """The gripper (CAD frame): vertices, faces and its linkage (sim/gripper_rig.py).
+        Either meshes per role from the gripper's STEP (parts_npz + the rig in gripper_body.json,
+        tools/gripper_from_step.py) or the old printed gripper's STL, rigged from its shape."""
         if getattr(self, "_rig", None) is None:
             from sim import gripper_rig as gr
             c = self.cfg["model"]["gripper"]
-            V, F = gr.load_stl(os.path.join(HERE, c["stl"]))
-            V = V @ np.float64(c["rotation"]).T + np.float64(c["translation"])
-            self._rig = (V, F, gr.rig(V, F))
+            T = np.float64(c.get("translation", [0, 0, 0]))
+            if c.get("parts_npz"):
+                z = np.load(os.path.join(HERE, c["parts_npz"]))
+                with open(os.path.join(HERE, c.get("body", "../gripper_body.json"))) as f:
+                    rig = json.load(f)["rig"]
+                Vs, Fs, roles, n = [], [], [], 0
+                for r in rig["roles"]:
+                    V, F = z[r + "_v"].astype(np.float64), z[r + "_f"]
+                    Vs.append(V)
+                    Fs.append(F + n)
+                    roles += [r] * len(F)
+                    n += len(V)
+                V, F, roles = np.concatenate(Vs) + T, np.concatenate(Fs), np.array(roles)
+                ty, tz = T[1], T[2]
+                mv = lambda p: [p[0] + ty, p[1] + tz]
+                rg = {"yc": rig["yc"] + ty,
+                      "servo": {"centre": mv(rig["servo"]["centre"]), "r": rig["servo"]["r"]},
+                      "sides": {sd: dict({k: mv(v[k]) for k in "ABCD"}, arm_r=v["arm_r"]) for sd, v in rig["sides"].items()},
+                      "tips": {"L": rig["tips"]["L"] + ty, "R": rig["tips"]["R"] + ty, "z": rig["tips"]["z"] + tz},
+                      "parts": [{"role": r, "mask": roles == r} for r in rig["roles"]]}
+                self._rig = (V, F, rg)
+            else:
+                V, F = gr.load_stl(os.path.join(HERE, c["stl"]))
+                V = V @ np.float64(c["rotation"]).T + T
+                self._rig = (V, F, gr.rig(V, F))
         return self._rig
 
     def gripper_travel(self):
@@ -166,11 +190,20 @@ class World:
         if getattr(self, "_travel", None) is None:
             from sim import gripper_rig as gr
             _, _, rg = self.gripper_rig()
-            phis = np.arange(-60.0, 39.01, 0.25)
-            gaps = np.array([gr.gap(rg, p) for p in phis])
+            phis = np.arange(-60.0, 60.01, 0.25)
+            gaps = np.array([gr.gap(rg, p) for p in phis], dtype=object)
+            ok = np.array([g is not None for g in gaps])
+            phis, gaps = phis[ok], gaps[ok].astype(np.float64)
             grip = self.cfg["model"]["gripper"]
-            self._travel = (float(phis[np.argmax(gaps)]),
-                            float(phis[np.argmin(np.abs(gaps - grip.get("closed_gap_mm", 3.0)))]))
+            p_open = grip.get("crank_open_deg")
+            if p_open is None:
+                keep = phis <= 39.0                       # the old printed gripper's range
+                phis, gaps = phis[keep], gaps[keep]
+                p_open = float(phis[np.argmax(gaps)])
+            closing = np.sign(gr.gap(rg, p_open + 1.0) - gr.gap(rg, p_open)) < 0      # which way closes
+            side = phis > p_open if closing else phis < p_open
+            ph, gp = phis[side], gaps[side]
+            self._travel = (float(p_open), float(ph[np.argmin(np.abs(gp - grip.get("closed_gap_mm", 3.0)))]))
         return self._travel
 
     def closed_drop(self):
@@ -192,11 +225,15 @@ class World:
         V, F, rg = self.gripper_rig()
         Vb = (V + shift).astype(np.float32)
         col = self.color_of("Gripper v1")
+        fixed = {"base": None, "servo": "Servo MG996R", "extender": "Gripper Extender"}
         for part in rg["parts"]:
             key = "o%03d" % len(meta["objects"])
             out[key + "_v"], out[key + "_f"] = Vb, F[part["mask"]]
-            meta["objects"].append({"key": key, "name": "Gripper v1 " + part["role"], "group": "zslide",
-                                    "color": col, "rig": None if part["role"] == "base" else part["role"]})
+            r = part["role"]
+            name = fixed.get(r) or "Gripper v1 " + r
+            meta["objects"].append({"key": key, "name": name, "group": "zslide",
+                                    "color": self.color_of(name) if r in ("servo", "extender") else col,
+                                    "rig": None if r in fixed else r})
         # servo angle (deg, 180 open .. 0 closed) -> crank angle of the left gear-arm: linear over
         # the linkage's useful travel, from nearly touching jaws to the widest opening
         p_open, p_close = self.gripper_travel()
@@ -264,6 +301,8 @@ class World:
                 nut = next(np.float64(e["bbox"]) for e in info if e["name"].strip().startswith(stop["nut"]))
                 V[:, 2] = np.maximum(V[:, 2], nut[2] + sz["by"])
             V += self.T_static if g == "static" else shift
+            if grip is not None and grip.get("parts_npz") and name.startswith(("Gripper v1", "Gripper Extender")):
+                continue                             # the gripper's own STEP has these (and its servo)
             if grip is not None and name.startswith("Gripper v1"):
                 # the printed linkage comes from the STL; only the servo is kept from the CAD
                 lo, hi = np.float64(grip["servo_box"][:3]) + shift, np.float64(grip["servo_box"][3:]) + shift
@@ -888,8 +927,11 @@ def export_web(world, out_dir, force=False):
     js = os.path.join(out_dir, "scene.json")
     srcs = [os.path.join(HERE, "robot_sim.json"), os.path.join(HERE, world.cfg["model"]["parts"]), __file__,
             os.path.join(HERE, "gripper_rig.py")]
-    if "gripper" in world.cfg["model"]:
-        srcs.append(os.path.join(HERE, world.cfg["model"]["gripper"]["stl"]))
+    g = world.cfg["model"].get("gripper") or {}
+    if g.get("parts_npz"):
+        srcs += [os.path.join(HERE, g["parts_npz"]), os.path.join(HERE, g.get("body", "../gripper_body.json"))]
+    elif g.get("stl"):
+        srcs.append(os.path.join(HERE, g["stl"]))
     if not force and os.path.exists(js) and os.path.getmtime(js) > max(os.path.getmtime(p) for p in srcs):
         return js
     base = os.path.join(out_dir, "build")

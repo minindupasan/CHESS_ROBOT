@@ -26,6 +26,27 @@ import math
 import cv2
 import numpy as np
 
+def make_detector(dictionary=None, **params):
+    """An ArUco detector with .detectMarkers(gray) on any OpenCV.
+
+    OpenCV >= 4.7 has cv2.aruco.ArucoDetector; 4.6 (Ubuntu's python3-opencv on the Pi) only has
+    the free function, and its DetectorParameters() is an empty object that segfaults
+    when a field is set - it needs DetectorParameters_create().
+    """
+    aru = cv2.aruco
+    d = aru.getPredefinedDictionary(aru.DICT_4X4_50 if dictionary is None else dictionary)
+    p = aru.DetectorParameters_create() if hasattr(aru, "DetectorParameters_create") else aru.DetectorParameters()
+    for k, v in params.items():
+        setattr(p, k, v)
+    if hasattr(aru, "ArucoDetector"):
+        return aru.ArucoDetector(d, p)
+
+    class _Legacy:
+        def detectMarkers(self, image):
+            return aru.detectMarkers(image, d, parameters=p)
+    return _Legacy()
+
+
 CELL_MM = 50.0
 MAT_COLS, MAT_ROWS = 12, 8
 

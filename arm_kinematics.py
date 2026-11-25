@@ -31,7 +31,7 @@ DEFAULT_CALIBRATION = {
     "h8": [20000, 20000],     # centre of h8, 7 squares (350 mm) further
     "filesAlongY": False,     # True when files a..h run along the Y axis
     "zTravel": 0,             # Z that clears every piece while moving
-    "zPick": 8000,            # Z to grab a piece
+    "zPick": 32000,           # Z to grab a piece (quarter steps, 100/mm)
     "zPlace": None,           # Z to release a piece (None = same as zPick)
     "park": [640, 640],       # where the gripper waits between moves (~13 mm from home)
     "grave0": None,           # centre of capture slot 0 (None = one square past rank 8)
@@ -410,7 +410,7 @@ class ArmKinematics:
             d = math.hypot(ex, ey)
             entry.update(seen=r["mat"], err_mm=[round(ex, 2), round(ey, 2)], dist_mm=round(d, 2))
             if not r["trusted"]:
-                entry["result"] = "measured only: teach the marker height at this Z first"
+                entry["result"] = "measured only: the camera's gripper model is not calibrated at this Z"
                 self._vlog(entry)
                 break
             if d < lo:

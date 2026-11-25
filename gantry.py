@@ -271,6 +271,32 @@ class GantryLink:
         self.cmd(f"grip {what}")
         self.wait_idle()
 
+    def home_all(self, timeout=240.0, on_line=None):
+        """Homes every axis (Z first, firmware order) and waits for @HOME ALL ok. Clears an
+        alarm (firmware homeAll does) and turns the drivers on first if they are off.
+        on_line(text) gets each '@HOME <axis> ok <drift>' line. Raises GantryError on a fail."""
+        st = self.status or {}
+        if st.get("en") is False:
+            self.cmd("en 1")
+
+        def pred(line):
+            if line.startswith("@HOME ALL ok"):
+                return True
+            if line.startswith("@HOME "):
+                if " fail" in line:
+                    raise GantryError(f"homing failed: {line[6:]}")
+                if on_line:
+                    on_line(line[6:])
+            elif line.startswith("@ERR"):
+                raise GantryError(f"'home all' rejected: {line[5:]}")
+            elif line.startswith("@ALARM"):
+                raise GantryError(f"alarm while homing: {line[7:]}")
+            return False
+        done, box, w = self._wait(pred, timeout)
+        self.send("home all\n")
+        self._finish(done, box, w, timeout, "@HOME ALL ok")
+        self.wait_idle(30)
+
     def info(self):
         return {"port": self.port, "boot": self.boot, "status": self.status, "busy": self.busy_reason}
 

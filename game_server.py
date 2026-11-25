@@ -44,7 +44,7 @@ from arm_kinematics import ArmKinematics, follow_uno_calibration, load_calibrati
 from gantry import GantryLink, GantryError
 from twin import Twin, SimFeed, WEB_DIR
 from calib_runner import CalibRunner, aruco_detect, aruco_draw
-from vision_correct import GripperVision
+from gripper_tracker import GripperTracker
 from vision_calibrate import VisionCalibrator
 
 PORT = 8080
@@ -98,7 +98,13 @@ calib = CalibRunner()      # gantry_calibrate.py, run from the admin panel
 server_port = [PORT]
 
 
-gripper_vision = GripperVision(lambda: latest_frame[0])   # camera check of the jaws before each pick / drop
+def _gantry_pos():
+    st = gantry.status if gantry is not None else None
+    return st["pos"] if st else None
+
+
+# camera check of the jaws before each pick / drop: every gripper marker in view, as one rigid body
+gripper_vision = GripperTracker(lambda: latest_frame[0], pos_fn=_gantry_pos)
 
 
 def real_vision():
@@ -214,22 +220,33 @@ def open_camera():
         state["camera"] = f"file {os.path.basename(camera_file[0])}"
         return StillCamera(camera_file[0])
     backend = cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
-    for idx in ([camera_index[0]] if camera_index[0] is not None else [0, 1, 2, 3, 4]):
+    fixed = camera_index[0] is not None
+    w, h = camera_size()           # the lens calibration (camera_calib.npz) only fits this size
+    fallback = None                # first camera that works, if none gives the calibrated size
+    for idx in ([camera_index[0]] if fixed else [0, 1, 2, 3, 4]):
         cap = cv2.VideoCapture(idx, backend)
         if cap.isOpened():
             ok, _ = cap.read()
             if ok:
-                # the lens calibration (camera_calib.npz) only fits pictures at the size it was made at
-                w, h = camera_size()
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
                 ok, f = cap.read()
                 got = (f.shape[1], f.shape[0]) if ok and f is not None else (0, 0)
                 print(f"[Camera] camera {idx}: asked {w} x {h}, got {got[0]} x {got[1]}")
-                state["camera"] = f"camera {idx} ({got[0]} x {got[1]})" + ("" if got == (w, h) else " - not the calibrated size!")
-                return cap
+                if got == (w, h) or fixed:
+                    if fallback:
+                        fallback[1].release()
+                    state["camera"] = f"camera {idx} ({got[0]} x {got[1]})" + ("" if got == (w, h) else " - not the calibrated size!")
+                    return cap
+                if fallback is None:   # e.g. the laptop's own camera: keep looking for the board camera
+                    fallback = (idx, cap, got)
+                    continue
         cap.release()
+    if fallback:
+        idx, cap, got = fallback
+        state["camera"] = f"camera {idx} ({got[0]} x {got[1]}) - not the calibrated size!"
+        return cap
     return None
 
 
@@ -743,6 +760,8 @@ class Handler(BaseHTTPRequestHandler):
             if st:
                 d["z"] = st["pos"][2]
                 d["trusted_here"] = gripper_vision.trusted_at(st["pos"][2])
+                if d["model"].get("h0") is not None:
+                    d["tcp_h_here"] = round(d["model"]["h0"] - d["model"]["mm_per_step"] * st["pos"][2], 1)
             d["active"] = real_vision() is not None and bool(getattr(config, "VISION_CORRECT", False))
             d["log"] = (arm.vision_log if arm is not None else []) + twin.arm.vision_log
             d["log"] = sorted(d["log"], key=lambda e: e["t"])[-20:]
@@ -928,7 +947,30 @@ class Handler(BaseHTTPRequestHandler):
             except (RuntimeError, ValueError, GantryError) as e:
                 self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
 
-        elif u.path in ("/api/vision/measure", "/api/vision/teach"):
+        elif u.path in ("/api/vision/fit", "/api/vision/forget", "/api/vision/ids"):
+            # fit: refit the gripper model from the logged pictures. forget: stop using the pictures
+            # logged so far (new gripper / moved marker). ids {"extender": 5}: set a plate's ID
+            try:
+                req = json.loads(body or "{}")
+                if u.path.endswith("/fit"):
+                    r = gripper_vision.fit()
+                elif u.path.endswith("/forget"):
+                    gripper_vision.forget()
+                    r = {"ok": True}
+                else:
+                    import gripper_tracker as _gt
+                    t = _gt.load_track()
+                    ids = dict(t.get("ids") or {})
+                    for k, v in req.items():
+                        ids[str(k)] = None if v in (None, "") else int(v)
+                    t["ids"] = ids
+                    _gt._save(_gt.TRACK_FILE, t)
+                    r = {"ok": True, "ids": ids}
+                self._send(200, "application/json", json.dumps(r, default=float).encode())
+            except (RuntimeError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path in ("/api/vision/measure", "/api/vision/teach", "/api/vision/touch"):
             # measure: where the camera sees the jaws now. teach {"square": "a1"}: the jaws are
             # centred over that square by hand, at the Z the checks run at (the travel height).
             try:
@@ -940,7 +982,12 @@ class Handler(BaseHTTPRequestHandler):
                 if st["state"] != "IDLE":
                     raise RuntimeError(f"the robot is {st['state']}: wait until it stops")
                 z = st["pos"][2]
-                if u.path.endswith("/measure"):
+                if u.path.endswith("/touch"):
+                    # the jaw tips are lowered by hand until they just touch the mat
+                    # (or, when they cannot reach it, the gap measured with a ruler: {"height_mm": 12.5})
+                    r = gripper_vision.teach_touch(z, float(json.loads(body or "{}").get("height_mm") or 0.0))
+                    r["ok"] = True
+                elif u.path.endswith("/measure"):
                     r = gripper_vision.measure(z, n=5)
                     req = json.loads(body or "{}")
                     if req.get("square") and "mat" in r:

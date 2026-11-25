@@ -33,3 +33,6 @@ Thumbs.db
 
 # Simulator output (renders, sim calibration, 3D web export) - rebuilt from sim/
 sim_out/
+
+# camera pictures of the gripper logged for gripper_tracker.fit() (runtime data)
+gripper_track_obs.jsonl
