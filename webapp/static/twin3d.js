@@ -397,8 +397,9 @@ async function mount(el, opts = {}) {
     g.rotation.z = g.userData.ch === g.userData.ch.toUpperCase() ? ang : ang + Math.PI;
   };
   const drop = g => { pieceLayer.remove(g); };
+  let liveMode = false;                     // real robot: only the pieces the camera sees are drawn
   function syncPieces(fen, fresh) {
-    if (!nameCell.size) return;
+    if (!nameCell.size || liveMode) return;
     const want = fenSquares(fen);
     if (fresh) { parked.splice(0).forEach(drop); }
     for (const [sq, g] of [...onBoard]) if (want.get(sq) !== g.userData.ch) { drop(g); onBoard.delete(sq); }
@@ -421,6 +422,76 @@ async function mount(el, opts = {}) {
     else if (changed && !held && !ARM.has(gm.phase)) syncPieces(gm.fen, fresh);
     else if (fresh && !held && !ARM.has(gm.phase) && parked.length) syncPieces(gm.fen, true);
   }) : () => {};
+  // ── live pieces (real robot): /api/pieces/live = camera detections fused with the game's FEN.
+  // Each detected piece is drawn where the camera found it, typed from the FEN when the colours
+  // agree; red ring = camera and game disagree (wrong colour, a piece the game doesn't have),
+  // dashed red ring on an empty square = the game has a piece there the camera can't see.
+  const liveLayer = new THREE.Group();
+  scene.add(liveLayer);
+  const ringGeo = new THREE.RingGeometry(19, 23, 40);
+  const ringBad = new THREE.MeshBasicMaterial({ color: 0xe0463c, transparent: true, opacity: 0.85, depthWrite: false });
+  const ringMiss = new THREE.MeshBasicMaterial({ color: 0xe0463c, transparent: true, opacity: 0.35, depthWrite: false });
+  const UNKNOWN = { w: new THREE.MeshStandardMaterial({ color: 0xf2e4cf, roughness: 0.5, transparent: true, opacity: 0.6 }),
+                    b: new THREE.MeshStandardMaterial({ color: 0x2b211c, roughness: 0.5, transparent: true, opacity: 0.6 }) };
+  const liveHud = document.createElement('div');
+  liveHud.style.cssText = 'position:absolute;left:10px;bottom:10px;font:12px/1.3 system-ui,sans-serif;padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.55);color:#fff;pointer-events:none;display:none';
+  if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+  el.appendChild(liveHud);
+  let liveKey = '', liveAlive = true, liveTimer = null;
+  function drawLive(d) {
+    const key = JSON.stringify([d.pieces, d.missing]);
+    if (key === liveKey) return;
+    liveKey = key;
+    liveLayer.clear();
+    for (const e of d.pieces || []) {
+      const known = !!e.piece;
+      const ch = known ? e.piece : (e.color === 'w' ? 'P' : 'p');
+      const g = makePiece(ch);
+      if (!known) g.traverse(o => { if (o.isMesh) o.material = UNKNOWN[e.color === 'w' ? 'w' : 'b']; });
+      g.position.set(e.mat[0], -e.mat[1], 0);
+      faceFor(g);
+      if (e.status !== 'ok' && e.status !== 'capture') {
+        const r = new THREE.Mesh(ringGeo, ringBad); r.position.set(0, 0, 0.6); g.add(r);
+      }
+      liveLayer.add(g);
+    }
+    for (const m of d.missing || []) {
+      const r = new THREE.Mesh(ringGeo, ringMiss); r.position.set(m.mat[0], -m.mat[1], 0.6); liveLayer.add(r);
+    }
+  }
+  async function pollLive() {
+    if (!liveAlive) return;
+    let d = null;
+    if (pose && pose.mode === 'real') {
+      try { d = await fetch('/api/pieces/live', { cache: 'no-store' }).then(r => r.json()); } catch (e) { /* server restarting */ }
+    }
+    const real = !!(pose && pose.mode === 'real' && d && !d.disabled);   // live scan off: the FEN draws the pieces
+    if (real !== liveMode) {
+      liveMode = real;
+      if (real) { held = null; parked.splice(0).forEach(drop); for (const g of onBoard.values()) drop(g); onBoard.clear(); }
+      else { liveLayer.clear(); liveKey = ''; liveHud.style.display = 'none'; if (lastGame) syncPieces(lastGame.fen, true); }
+    }
+    if (liveMode) {
+      try {
+        liveHud.style.display = '';
+        if (d.ok) {
+          drawLive(d);
+          const n = (d.pieces || []).filter(e => e.status !== 'capture' && e.status !== 'off').length;
+          const miss = (d.missing || []).length, wrong = (d.n_issues || 0) - miss;
+          liveHud.textContent = 'Camera: ' + n + ' on the board · ' + (d.agree ? 'matches the game ✓'
+            : [miss ? miss + ' missing (' + (d.missing || []).slice(0, 6).map(m => m.square).join(' ') + (miss > 6 ? ' …' : '') + ')' : '',
+               wrong ? wrong + ' not in the game' : ''].filter(Boolean).join(' · '));
+          liveHud.style.background = d.agree ? 'rgba(20,110,60,.75)' : 'rgba(150,40,30,.8)';
+        } else {
+          liveLayer.clear(); liveKey = '';
+          liveHud.textContent = 'Camera pieces: ' + (d.why || 'off');
+          liveHud.style.background = 'rgba(0,0,0,.55)';
+        }
+      } catch (e) { /* server restarting */ }
+    }
+    liveTimer = setTimeout(pollLive, 600);
+  }
+  liveTimer = setTimeout(pollLive, 300);       // after `pose` below is set up
   function cellAtJaw(jaw) {
     const col = Math.floor(jaw.x / cell), row = Math.floor(-jaw.y / cell);
     return col >= 0 && col < cols && row >= 0 && row < rows ? { col, row, name: cellInfo.get(col + ',' + row)?.name } : null;
@@ -611,6 +682,7 @@ async function mount(el, opts = {}) {
       renderer.setAnimationLoop(null);
       offPose();
       offGame();
+      liveAlive = false; clearTimeout(liveTimer); liveHud.remove();
       ro.disconnect();
       window.removeEventListener('cse-theme', onTheme);
       controls.dispose();

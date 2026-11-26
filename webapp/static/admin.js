@@ -260,6 +260,20 @@
         p.nullable ? h(C.Button, { size: 'sm', variant: 'ghost', onClick: function () { p.onChange(null); } }, 'auto') : null),
       p.nullable && p.value == null ? h('p', { className: 'adm-hint' }, 'Automatic') : null);
   }
+  // Jaw offset: steps added to every square / capture slot (x, y) and grab / release height (z)
+  function OffsetField(p) {
+    var v = p.value || [0, 0, 0];
+    function put(i, val) { var n = [v[0], v[1], v[2]]; n[i] = val; p.onChange(n); }
+    return h('div', { className: 'adm-stack', style: { gap: 6 } },
+      h('div', { className: 'adm-mini' }, 'Jaw offset'),
+      h('div', { className: 'adm-row' },
+        ['x', 'y', 'z'].map(function (a, i) {
+          return h(C.Field, { key: a, label: a, unit: 'steps', type: 'number', value: v[i] == null ? '' : v[i],
+            onChange: function (e) { put(i, e.target.value); } });
+        }),
+        h(C.Button, { size: 'sm', variant: 'ghost', onClick: function () { p.onChange([652, 0, 0]); } }, 'Default')),
+      h('p', { className: 'adm-hint' }, 'Added to every square and capture slot (x, y) and to the grab and release heights (z, + = lower). Default 652, 0, 0: measured 2026-11-26.'));
+  }
   function CalibrationCard(p) {
     var cal = p.cal, draft = useState(null);
     var d = draft[0] || cal;
@@ -274,7 +288,8 @@
     function save() {
       var pair = function (v) { return v == null ? null : [Math.round(Number(v[0])), Math.round(Number(v[1]))]; };
       var out = { a1: pair(d.a1), h8: pair(d.h8), park: pair(d.park), grave0: pair(d.grave0), filesAlongY: !!d.filesAlongY,
-        zTravel: Math.round(Number(d.zTravel)), zPick: Math.round(Number(d.zPick)), zPlace: d.zPlace == null || d.zPlace === '' ? null : Math.round(Number(d.zPlace)) };
+        zTravel: Math.round(Number(d.zTravel)), zPick: Math.round(Number(d.zPick)), zPlace: d.zPlace == null || d.zPlace === '' ? null : Math.round(Number(d.zPlace)),
+        jawOffset: (d.jawOffset || [0, 0, 0]).map(function (n) { return Math.round(Number(n) || 0); }) };
       A.act(A.api.post('/api/calibration', out), 'Calibration saved').then(function (c) { if (c) { p.setCal(c); draft[1](null); } });
     }
     return h(C.Card, { index: '06', eyebrow: 'Calibration', title: 'Board on the gantry', order: 6,
@@ -285,6 +300,7 @@
         h(PairField, { label: 'Park', value: d.park, onChange: function (v) { set('park', v); } }),
         h(PairField, { label: 'Capture slot 0', value: d.grave0, nullable: true, onChange: function (v) { set('grave0', v); } }),
         h('div', { className: 'adm-fields3' }, zf('zTravel', 'Z travel'), zf('zPick', 'Z pick'), zf('zPlace', 'Z place', true)),
+        h(OffsetField, { value: d.jawOffset, onChange: function (v) { set('jawOffset', v); } }),
         h(C.Toggle, { checked: !!d.filesAlongY, onChange: function () { set('filesAlongY', !d.filesAlongY); }, label: 'Files a…h run along the Y axis' }),
         d.fileVec ? h('p', { className: 'adm-hint' }, 'Measured square vectors: file ', h('b', null, JSON.stringify(d.fileVec)), ' rank ', h('b', null, JSON.stringify(d.rankVec))) : null,
         h('div', { className: 'adm-row' },
@@ -323,6 +339,41 @@
               return h(C.Button, { key: d[0], size: 'sm', variant: 'ghost', onClick: function () { fetch('/move?i=' + i + '&dx=' + d[1] + '&dy=' + d[2]); } }, d[0]);
             }));
         })));
+  }
+
+  // Where each piece really stands (piece_locator.py): learn the empty mat, then locate a square
+  function PiecesCard() {
+    var st = useState(null), sq = useState('e2'), res = useState(null), pic = useState(0);
+    function load() { return A.api.get('/api/pieces').then(st[1]).catch(function () {}); }
+    useEffect(function () { load(); var t = setInterval(load, 4000); return function () { clearInterval(t); }; }, []);
+    var s = st[0], r = res[0];
+    function learn() {
+      if (!window.confirm('Clear every piece off the board and the capture boxes, and park the gantry where it waits between moves. Take the empty-mat picture now?')) return;
+      A.act(A.api.post('/api/pieces/learn_empty', {}), 'Empty mat learned').then(load);
+    }
+    function locate() {
+      A.act(A.api.get('/api/pieces/locate?square=' + encodeURIComponent(sq[0]))).then(function (x) { if (x) { res[1](x); pic[1](Date.now()); } });
+    }
+    var log = (s && s.log) || [];
+    return h(C.Card, { index: '15', eyebrow: 'Pieces', title: 'Piece finder', order: 15,
+      actions: s ? h(C.Badge, { tone: s.empty ? (s.active ? 'good' : 'warn') : 'warn' }, s.empty ? (s.active ? 'On' : 'Off') : 'Not learned') : null },
+      h('p', { className: 'adm-hint' }, 'Before each move the camera finds every piece the robot will pick up, and the jaws aim at the piece rather than the square\'s centre. Afterwards it checks the square was emptied. Needs one picture of the empty mat, with the gantry parked.'),
+      h('div', { className: 'adm-row' },
+        h(C.Button, { size: 'sm', variant: 'strong', onClick: learn }, 'Learn empty mat'),
+        h('span', { className: 'adm__sp' }),
+        h(C.Field, { label: 'Square', value: sq[0], onChange: function (e) { sq[1](e.target.value); } }),
+        h(C.Button, { size: 'sm', onClick: locate }, 'Locate')),
+      s && s.empty_meta && s.empty_meta.t ? h('p', { className: 'adm-hint' }, 'Empty mat taken ' + new Date(s.empty_meta.t * 1000).toLocaleString() + (s.empty_meta.gantry ? ' with the gantry at ' + s.empty_meta.gantry.join(', ') : '')) : null,
+      r ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+        h('span', null, 'Square'), h('span', null, r.square || '–'),
+        h('span', null, 'Result'), h('span', null, r.error ? r.error : r.found ? (r.trusted ? 'found' : 'found, not trusted') : (r.why || 'not found')),
+        r.found ? [h('span', { key: 'a' }, 'Off centre'), h('span', { key: 'b' }, r.dist_mm + ' mm  (' + r.shift_mm.join(', ') + ')')] : null,
+        r.found ? [h('span', { key: 'c' }, 'Base width'), h('span', { key: 'd' }, (r.base_width_mm || '–') + ' mm')] : null) : null,
+      pic[0] ? h('div', { className: 'adm-feed', style: { marginTop: 12 } }, h('img', { src: '/api/pieces/debug.jpg?t=' + pic[0], alt: 'Top-down view: blue = square centre, green = piece found' })) : null,
+      log.length ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+        log.slice(-6).reverse().map(function (e, i) {
+          return [h('span', { key: 'k' + i }, e.square), h('span', { key: 'v' + i }, e.result)];
+        })) : null);
   }
 
   function LimitsCard() {
@@ -624,7 +675,7 @@
     }
     function teach(sq) {
       run('teach', A.api.post('/api/vision/teach', { square: sq }), function (r) {
-        A.toast('Taught ' + sq + ' (' + (r.seen || []).join(' + ') + '): ' + fitMsg(r.fit), r.fitted ? 'good' : 'warn');
+        A.toast('Taught ' + r.square + ' (' + (r.seen || []).join(' + ') + '): ' + fitMsg(r.fit), r.fitted ? 'good' : 'warn');
       });
     }
     function measure() {
@@ -632,6 +683,12 @@
         if (r.error) { A.toast(r.error, 'warn'); return; }
         A.toast('Jaws at ' + r.mat[0].toFixed(1) + ', ' + r.mat[1].toFixed(1) + ' mm, tips ' + r.height_mm + ' mm high (' + r.markers.join(' + ') + ')' +
           (r.trusted ? '' : ' - not calibrated yet'), r.trusted ? 'good' : 'warn');
+      });
+    }
+    function remeasure() {
+      run('pose', A.api.post('/api/vision/board_pose', {}), function (r) {
+        A.toast('Mat pose measured from the grid: corner markers ' + (r.markers_px == null ? 'not in view' : r.markers_px + ' px') +
+          (r.old_pose_px != null ? ' (old pose ' + r.old_pose_px + ' px)' : ''), 'good');
       });
     }
     function refit() { run('fit', A.api.post('/api/vision/fit', {}), function (r) { A.toast(fitMsg(r), r.ok ? 'good' : 'warn'); }); }
@@ -703,6 +760,9 @@
         vi.z != null ? ['here', 'Z ' + vi.z + (vi.tcp_h_here != null ? ' · tips ' + vi.tcp_h_here + ' mm above the mat' : '')] : null,
         f ? ['fit', f.n_obs + ' pictures at ' + f.n_sites + ' places · ' + f.rms_px + ' px RMS · tilt ' + f.tilt_deg + '° · ' + f.multi_marker_pictures + ' with 2+ markers'] : null,
         ['taught', (taught.length ? taught.map(function (t) { return (t.square || '?') + ' @Z' + t.z; }).join(', ') : 'none') + (f && f.n_touch ? ' · touch ✓' : '')],
+        ['jaw point', vi.tcp_taught ? 'taught by hand (the jaw offset is no longer added to the camera target)' : 'not taught: the camera aims at square + jaw offset'],
+        ['slip now', vi.slip_steps ? vi.slip_steps[0] + ', ' + vi.slip_steps[1] + ' steps (the camera\'s last correction; cleared on homing)' : '–'],
+        ['mat pose', vi.board_pose_t ? 'measured ' + new Date(vi.board_pose_t * 1000).toLocaleString() : 'saved (old)'],
         last ? ['last look', last.error ? last.error : (last.mat[0].toFixed(1) + ', ' + last.mat[1].toFixed(1) + ' mm · ' + (last.markers || []).join(' + '))] : null
       ]),
       f && !f.ok && f.why ? h('div', { className: 'adm-hint', style: { marginTop: 6 } }, 'Next: ' + f.why) : null,
@@ -719,6 +779,8 @@
         h(C.Button, { size: 'sm', variant: 'ghost', disabled: running || !!busy[0], onClick: forget }, 'Forget pictures'),
         h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: function () { teach('a1'); } }, 'Jaws on a1 ✓'),
         h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: function () { teach('h8'); } }, 'Jaws on h8 ✓'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: dis, onClick: function () { teach(''); } }, busy[0] === 'teach' ? 'Teaching…' : 'Jaws centred here ✓'),
+        h(C.Button, { size: 'sm', variant: 'ghost', disabled: !real || running || !!busy[0], onClick: remeasure }, busy[0] === 'pose' ? 'Measuring…' : 'Re-measure mat'),
         h('span', { className: 'adm__sp' }),
         h(C.Field, { label: 'Extender ID', type: 'number', value: v.extId, placeholder: 'learn', disabled: running, onChange: function (e) { setO('extId', e.target.value); } }),
         h(C.Button, { size: 'sm', variant: 'ghost', disabled: running || !!busy[0], onClick: setExt }, 'Set')),
@@ -801,7 +863,7 @@
     var L = function (k) { return h(LiveCard, Object.assign({ key: k }, c)); };
     if (sec === 'motion') return [L('l'), h(AxesCard, Object.assign({ key: 'a' }, c)), g2('adm-g2b', h(GripperCard, c), h(MotorsCard, c)), h(LimitsCard, { key: 's' })];
     if (sec === 'setup') return [g2('adm-g2b', h(SourceCard, c), h(CalibrationCard, c)), g2('adm-g2b', h(CamCalCard, c), h(GantryCalCard, c)), h(ArucoCard, Object.assign({ key: 'ar' }, c)), h(LimitsCard, { key: 's' })];
-    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(ArucoCard, c)), g2('adm-g2b', h(CamCalCard, c), h(GantryCalCard, c)), h(CalibrationCard, Object.assign({ key: 'cc' }, c))];
+    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(PiecesCard)), g2('adm-g2b', h(ArucoCard, c), h(CamCalCard, c)), g2('adm-g2b', h(GantryCalCard, c), h(CalibrationCard, c))];
     if (sec === 'tests') return [h(TestsCard, Object.assign({ key: 't' }, c)), h(ConsoleCard, { key: 'c' })];
     if (sec === 'game') return [g2('adm-g2b', h(GameCard, c), h(ConsoleCard))];
     return [
@@ -810,7 +872,7 @@
       h('div', { key: 3, className: 'adm-g2b' }, h(GripperCard, c), h(MotorsCard, c)),
       h('div', { key: 4, className: 'adm-g2b' }, h(CalibrationCard, c), h(VisionCard, c)),
       h('div', { key: 45, className: 'adm-g2b' }, h(GantryCalCard, c), h(ArucoCard, c)),
-      h('div', { key: 46, className: 'adm-g2b' }, h(CamCalCard, c), h('div')),
+      h('div', { key: 46, className: 'adm-g2b' }, h(CamCalCard, c), h(PiecesCard)),
       h(TestsCard, Object.assign({ key: 5 }, c)),
       h('div', { key: 6, className: 'adm-g2b' }, h(GameCard, c), h(ConsoleCard))];
   }

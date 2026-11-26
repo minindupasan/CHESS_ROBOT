@@ -176,11 +176,40 @@ class GripperTracker(GripperVision):
         R, t = self._pose()
         return K, R, t
 
-    def project(self, P):
-        K, R, t = self._cam()
+    def project(self, P, pose=None):
+        """Undistorted pixels of mat points P (N x 3) with the saved mat pose, or `pose` (R, t)."""
+        K = self._intrinsics()[0]
+        R, t = pose or self._pose()
         X = np.atleast_2d(P) @ R.T + t
         uv = X @ K.T
         return uv[:, :2] / uv[:, 2:3]
+
+    def _obs_poses(self, obs):
+        """The mat pose each logged picture was taken with: ([(R, t), ...], index per picture).
+        Pictures from before poses were logged use board_pose_legacy (the pose they were taken with)."""
+        legacy = self.cfg.get("board_pose_legacy") or self.cfg.get("board_pose")
+        poses, keys, idx = [], {}, []
+        for o in obs:
+            bp = o.get("pose") or legacy
+            if not bp:
+                raise RuntimeError("no saved mat pose (board_pose) in gripper_vision.json")
+            k = tuple(np.round(np.float64(bp["rv"]), 6)) + tuple(np.round(np.float64(bp["tv"]), 3))
+            if k not in keys:
+                keys[k] = len(poses)
+                poses.append(self._pose(bp))
+            idx.append(keys[k])
+        return poses, np.int64(idx)
+
+    def _project_obs(self, P, pose_of_row, poses):
+        """project() with each row in its own picture's pose."""
+        if len(poses) == 1:
+            return self.project(P, poses[0])
+        out = np.empty((len(P), 2))
+        for k, ps in enumerate(poses):
+            m = pose_of_row == k
+            if m.any():
+                out[m] = self.project(P[m], ps)
+        return out
 
     def model(self):
         return Model(load_body(), load_track())
@@ -326,7 +355,7 @@ class GripperTracker(GripperVision):
         m = float(t.get("z_margin") or 6000) if f.get("multi_z") else 1200.0
         return lo - m <= float(z) <= hi + m
 
-    def measure(self, z=None, n=3, log="measure", truth=None, site=None, h_truth=None, h_truth_sigma=None):
+    def measure(self, z=None, n=3, log="measure", truth=None, site=None, h_truth=None, h_truth_sigma=None, skip=2, keep=True):
         """Where the jaws are on the mat now: {"mat": [x, y], "trusted": bool, ...} or {"error": why}."""
         with self.lock:
             self.cfg = __import__("vision_correct").load()
@@ -337,12 +366,22 @@ class GripperTracker(GripperVision):
                 if pos is None:
                     return self._keep({"error": "no Z position"})
                 z = pos[2]
-            px, moved, why = self.pixels_all(n=n)
+            px, moved, why = self.pixels_all(n=n, skip=skip)
             if why:
                 return self._keep({"error": why, "camera_px": moved})
             if moved is not None and moved > float(self.cfg["camera_moved_px"]):
-                return self._keep({"error": f"the camera has moved ({moved:.0f} px off the saved mat pose)",
-                                   "camera_px": round(moved, 1)})
+                # the camera was knocked: measure the mat again from its grid, then look again
+                try:
+                    self.refresh_pose(why=f"camera moved {moved:.0f} px")
+                    px, moved, why = self.pixels_all(n=n, skip=skip)
+                    if why:
+                        return self._keep({"error": why, "camera_px": moved})
+                except RuntimeError as e:
+                    return self._keep({"error": f"the camera has moved ({moved:.0f} px off the saved mat pose) "
+                                                f"and the mat could not be measured again: {e}", "camera_px": round(moved, 1)})
+                if moved is not None and moved > float(self.cfg["camera_moved_px"]):
+                    return self._keep({"error": f"the camera has moved ({moved:.0f} px off the mat pose, even after "
+                                                f"measuring it again)", "camera_px": round(moved, 1)})
             h_top = getattr(self, "last_top_h", None)
             if log:
                 self._log_obs(log, z, pos, px, truth, site, h_truth, h_truth_sigma, h_top)
@@ -354,7 +393,8 @@ class GripperTracker(GripperVision):
             fix = np.float64(mdl.track.get("tcp_fix") or [0, 0])
             xy = p[:2] + fix
             top = next((i for i, r in mdl.role_of.items() if r == "top"), None)
-            return self._keep({
+            done = self._keep if keep else (lambda r_: r_)
+            return done({
                 "mat": [round(float(v), 2) for v in xy], "height_mm": round(float(p[2]), 1),
                 "z": int(z), "trusted": self.trusted_at(z), "markers": s["roles"], "resid_px": s["resid_px"],
                 "sigma_mm": s["sigma_mm"], "h_from": s["h_from"], "dropped": s["dropped"],
@@ -367,6 +407,9 @@ class GripperTracker(GripperVision):
         o = {"t": round(time.time(), 2), "kind": kind, "z": int(z),
              "steps": [int(pos[0]), int(pos[1])] if pos is not None else None,
              "px": {str(i): [round(float(v), 2) for v in uv] for i, uv in px.items()}}
+        bp = self.cfg.get("board_pose")
+        if bp:
+            o["pose"] = {"rv": [round(float(v), 7) for v in bp["rv"]], "tv": [round(float(v), 4) for v in bp["tv"]]}
         if truth is not None:
             o["truth"] = [round(float(v), 2) for v in truth]
         if site:
@@ -460,6 +503,8 @@ class GripperTracker(GripperVision):
         base = Model(body, track)
         if not obs:
             return {"ok": False, "why": "no pictures logged yet"}
+        self.cfg = __import__("vision_correct").load()
+        poses, pose_of_obs = self._obs_poses(obs)
         known = {i: r for i, r in base.role_of.items()}
         roles_all = [m["name"] for m in body["markers"]]
         # markers with an ID in the CAD body sit on their CAD plates; the others (the extender,
@@ -532,7 +577,7 @@ class GripperTracker(GripperVision):
                 z = Z[pj]
                 tcp = np.c_[q[ps] + np.outer(z, lean), -(h0 - mps * z)]
                 Pm = tcp + (B[pr] + fix[pr]) @ R.T
-                r_px = ((self.project(Pm) - U) / sp).ravel()
+                r_px = ((self._project_obs(Pm, pose_of_obs[pj], poses) - U) / sp).ravel()
                 zt = Z[tj] if tj else np.zeros(0)
                 r_t = ((q[ts] + np.outer(zt, lean) + tfix - T) / 0.5).ravel() if tj else np.zeros(0)
                 pri = np.r_[rot / 0.05, (h0 - h0p) / 40.0, (mps - mps0) / (mps_sig * mps0), lean * 3000 / 5.0,
@@ -556,7 +601,7 @@ class GripperTracker(GripperVision):
                 done.add(s)
                 Vr = R0 @ B[ri]
                 h = x0[3] - x0[4] * obs[j]["z"] - Vr[2]
-                q0[s] = self.hit((u, v), h) - Vr[:2]
+                q0[s] = self.hit((u, v), h, poses[pose_of_obs[j]]) - Vr[:2]
             for j in tj:
                 if site_of[j] not in done:
                     q0[site_of[j]] = obs[j]["truth"]
@@ -642,8 +687,9 @@ class GripperTracker(GripperVision):
                             continue
                         z = obs[j]["z"]
                         P = np.r_[q[best["site_of"][j]] + z * lean, -(h0 - mps * z)] + R @ b
-                        p0 = self.project(P)[0]
-                        A.append(np.c_[[self.project(P + R @ d)[0] - p0 for d in np.eye(3)]].T)
+                        pz = poses[pose_of_obs[j]]
+                        p0 = self.project(P, pz)[0]
+                        A.append(np.c_[[self.project(P + R @ d, pz)[0] - p0 for d in np.eye(3)]].T)
                         y.append(uv - p0)
                     if len(A) < 5:
                         continue

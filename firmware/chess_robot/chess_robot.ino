@@ -146,6 +146,7 @@ struct Axis {
   unsigned long limitSince;  // micros() the pin first read unlike the debounced state, 0 = same
   int8_t limEnd;            // end the pressed switch is at: -1, +1, 0 = not known
   long awaySteps;
+  long leaving;             // steps left in which a pressed switch we started on may bounce as it lets go
   uint8_t backTries;        // homing back-off attempts off a pressed switch           // steps taken with a switch pressed that should be falling behind
   bool limitRose;           // a switch closed while this axis was moving (it ran into it)
   bool homed;
@@ -171,8 +172,8 @@ const int ZPIN_ADDR = E2END;
 // and Config changes leave it alone.
 const int ZCLOSED_ADDR = E2END - 4;
 long zClosedMax = 0;
-uint8_t zHomePin = 0;       // 0 = A0, 1 = A1
-bool zHomeKnown = false;    // learned (or saved) rather than assumed
+const uint8_t zHomePin = 0; // the Z home (top) switch is on Abort (A0); the bottom one on Hold (A1)
+const bool zHomeKnown = true;
 int8_t zRosePin = -1;       // pin that closed last
 long xSkew = 0;             // steps one X motor has run on alone while squaring (both switches clear = 0)
 bool driversOn = false;
@@ -242,6 +243,7 @@ void hardStop(uint8_t i) {
   a.jogUntil = 0;
   a.limitRose = false;
   a.awaySteps = 0;
+  a.leaving = 0;
 }
 
 long stopDistance(uint8_t i) {
@@ -292,6 +294,10 @@ void startMove(uint8_t i, long t, float cap, bool constSpeed) {
   a.target = t;
   if (t == a.pos) return;
   a.dir = (t > a.pos) ? 1 : -1;
+  // Starting on a pressed switch and moving off it: as it lets go it may bounce closed for
+  // a moment. That is not a new switch being hit (it used to alarm again right after unlock).
+  a.leaving = (a.limit && a.limEnd != a.dir) ? 4L * cfg.ax[i].backoff + 16 : 0;
+  if (a.leaving && a.limEnd == 0) a.limEnd = -a.dir;   // standing still, not homed: it is the end we leave
   setDirPin(i, a.dir);
   a.speed = constSpeed ? cap : START_SPEED;
   a.intervalUs = 0;  // first step right away
@@ -364,18 +370,17 @@ void runAxis(uint8_t i) {
     // lets go (the homing back-off), or noise - not a switch at the other end. If it stays
     // pressed, the away-steps check below still stops the axis.
     if (i == 2 && zHomeKnown && zRosePin == (int8_t)zHomePin && a.dir == -cfg.ax[2].homeDir) goto noRise;
-    if (!ahead && seeking && i == 2 && zRosePin >= 0) {
-      // Homing ran into a switch: that one is the home switch, whatever header it is on.
-      if (zHomePin != (uint8_t)zRosePin || !zHomeKnown) {
-        zHomePin = zRosePin;
-        zHomeKnown = true;
-        EEPROM.update(ZPIN_ADDR, zHomePin);
-        Serial.print(F("@INFO Z home switch is on "));
-        Serial.println(zHomePin ? F("A1 (Hold)") : F("A0 (Abort)"));
-      }
-      a.limEnd = a.dir;
-      ahead = true;
+    // Still leaving the switch this move started on: it is bouncing as it lets go. (Z: only
+    // the pin at the end we are leaving; X / Y share a pin per axis.) If it stays pressed, the
+    // away-steps check below stops the axis.
+    if (a.leaving > 0) {
+      if (i != 2) goto noRise;
+      int8_t e0 = zHomePin == 0 ? cfg.ax[2].homeDir : -cfg.ax[2].homeDir;  // end the A0 switch is at
+      if (zRosePin >= 0 && (zRosePin == 0 ? e0 : -e0) == -a.dir) goto noRise;
     }
+    // (Until 1.21 homing "learned" which Z pin the home switch is on and stored it. With the
+    // wiring faulty it learned the wrong one, and then moving off the bottom switch alarmed.
+    // The home switch is now always on Abort (A0): a homing that hits the Hold switch fails.)
     if (!ahead) {
       if (a.home != H_NONE) {
         hardStop(i);
@@ -420,6 +425,7 @@ noRise:
   }
   a.pos += a.dir;
   a.lastStepUs = now;
+  if (a.leaving > 0) a.leaving--;
 
   // Moving away from a pressed switch has to let it go within a few mm. If it
   // stays pressed, the switch is not at the end we think it is (e.g. the Z top
@@ -495,7 +501,7 @@ long homePosition(uint8_t i);
 int8_t switchEnd(uint8_t i) {
   Axis &a = ax[i];
   AxisCfg &c = cfg.ax[i];
-  if (a.dir != 0) return a.dir;
+  if (a.dir != 0) return a.leaving > 0 ? -a.dir : a.dir;
   if (!a.homed) return 0;
   return labs(a.pos - homePosition(i)) <= 4 * c.backoff ? c.homeDir : -c.homeDir;
 }
@@ -510,6 +516,18 @@ void readLimits() {
   // Z has its two switches on separate pins, so its end is always known.
   bool z1 = readSwitch(LIMIT_PIN[2], cfg.ax[2].limitNC, ax[2].limitSince, Z_DEBOUNCE_US);
   bool z2 = readSwitch(Z_FAR_LIMIT_PIN, cfg.ax[2].limitNC, zFarSince, Z_DEBOUNCE_US);
+  // Z cannot be at both ends at once: a second switch closing while the first is still
+  // pressed is the first one's wire pulling the other low (seen with a shared ground).
+  // Keep the one that was pressed first.
+  if (z1 && z2) {
+    static bool toldBoth = false;
+    if (zLim[1] && !zLim[0]) z1 = false;
+    else if (zLim[0] && !zLim[1]) z2 = false;
+    if (!toldBoth && (zLim[0] != zLim[1])) {
+      Serial.println(F("@INFO Z: both switches read pressed - ignoring the second (check the Z switch wiring)"));
+      toldBoth = true;
+    }
+  }
   // The Z home switch cannot close while a homed Z moves away from it, well clear of it:
   // that reading is noise on its wire (it stopped calibration sweeps with "limit Z-" mid-way).
   // Ignore it there. Heading home, near home, or not homed, it still counts as always.
@@ -1042,13 +1060,13 @@ void setup() {
   Serial.begin(115200);
   loadConfig();
   loadBoardCal();
-  { uint8_t z = EEPROM.read(ZPIN_ADDR); if (z <= 1) { zHomePin = z; zHomeKnown = true; } }
+  if (EEPROM.read(ZPIN_ADDR) != 0xFF) EEPROM.update(ZPIN_ADDR, 0xFF);   // forget the old learned pin
   EEPROM.get(ZCLOSED_ADDR, zClosedMax);
   if (zClosedMax < 0 || zClosedMax > 10000000L) zClosedMax = 0;   // blank EEPROM: guard off
   gripPos = gripTarget = cfg.gripOpen;
   setDrivers(true);
 
-  Serial.println(F("@BOOT ChessBot 1.19"));
+  Serial.println(F("@BOOT ChessBot 1.24"));
   printConfig();
   printBoardCal();
   Serial.println(F("Type help for commands"));

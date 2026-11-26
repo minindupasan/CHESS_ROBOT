@@ -43,6 +43,12 @@ DEFAULT_CALIBRATION = {
     "fileVec": None,
     "rankVec": None,
     "spm": None,              # measured steps/mm [x, y, z] (z may be 0 = not measured)
+    # Jaw offset [x, y, z] steps added to every square, capture slot and grab / release height:
+    # where the jaws really centre over a square vs the board calibration (z: + = lower, Z
+    # counts down). Default from 2026-11-26: the jaws centred by eye over 9 squares needed
+    # X +778 +668 +546 +672 +832 +536 +530 +717 +590 -> mean +652 (13.6 mm), sd 110 steps; Y 0.
+    # Set it on the admin page (Board on the gantry). Kept in gantry_calibration.json only.
+    "jawOffset": [652, 0, 0],
 }
 
 # Board calibration read from the Uno's EEPROM ("cal" command, firmware 1.13+). It sits
@@ -163,6 +169,12 @@ class ArmKinematics:
         self.use_corrections = True # add square_corrections.json (camera calibration) to the grid
         self._corr = (None, None)   # (mtime, table)
         self.sim_fn = None          # () -> True while the simulator drives the gantry (no camera height model)
+        self.piece_fn = None        # () -> piece_locator.PieceLocator, or None (no camera / simulator)
+        self.piece_log = []         # the latest piece findings (dashboard)
+        # camera-measured slip: steps the last camera fix had to add to the planned position.
+        # Belts skip and stretch, the lead screw slips: the next stop starts from this guess and the
+        # camera then finishes the job. Cleared when the gantry homes (counters exact again).
+        self.last_fix = {}          # the latest vision_fix: {"ok", "z", "dist_mm", "passes"}
 
     def rotation(self):
         if self.rotation_fn:
@@ -189,6 +201,10 @@ class ArmKinematics:
         ox, oy = self.cal["a1"]
         cx, cy = self._correction(f, r)
         return (round(ox + f * fv[0] + r * rv[0] + cx), round(oy + f * fv[1] + r * rv[1] + cy))
+
+    def cell_to_jaw_steps(self, col, row):
+        """cell_to_steps plus the jaw offset: the steps that put the jaws over the cell's centre."""
+        return self._jaw(self.cell_to_steps(col, row))
 
     def steps_to_cell(self, x, y):
         """Inverse of cell_to_steps, fractional: (col, row) of the cell whose centre is at (x, y)."""
@@ -272,10 +288,44 @@ class ArmKinematics:
         col, row = square_to_cell(chess.square_file(sq), chess.square_rank(sq), self.rotation())
         return ((col + 0.5) * CELL_MM, (row + 0.5) * CELL_MM)
 
+    def _jaw_steps(self):
+        """The calibration's jawOffset (x, y) on the real robot, or (0, 0) in the simulator and while the
+        camera calibration measures the plain grid."""
+        if not self.use_corrections or (self.sim_fn and self.sim_fn()):
+            return 0, 0
+        o = self.jaw_offset()
+        return o[0], o[1]
+
+    def jaw_offset(self):
+        """The calibration's jawOffset as [x, y, z] ints (missing values = 0)."""
+        o = list(self.cal.get("jawOffset") or [])
+        return [int(round(float(v))) if v is not None else 0 for v in (o + [0, 0, 0])[:3]]
+
+    def _jaw_z(self):
+        """The jaw offset's Z part (steps, + = lower) on the real robot, else 0."""
+        if self.sim_fn and self.sim_fn():
+            return 0
+        return self.jaw_offset()[2]
+
+    def _jaw(self, xy):
+        """Adds the calibration's jawOffset (x, y): where the jaws really centre vs the board calibration."""
+        dx, dy = self._jaw_steps()
+        return (int(xy[0] + dx), int(xy[1] + dy))
+
+    def _jaw_mm(self, x, y):
+        """The jaw offset as a mat (x, y) mm shift near machine (x, y) steps: the camera check
+        aims there, so it does not nudge the offset back out."""
+        dx, dy = self._jaw_steps()
+        if not dx and not dy:
+            return 0.0, 0.0
+        c0, c1 = self.steps_to_cell(x, y), self.steps_to_cell(x + dx, y + dy)
+        return (c1[0] - c0[0]) * CELL_MM, (c1[1] - c0[1]) * CELL_MM
+
     def square_to_steps(self, square_name_or_int):
-        """Machine (x, y) in steps of a square's centre, e.g. 'e2' or chess.E2."""
+        """Machine (x, y) in steps that put the jaws over a square's centre, e.g. 'e2' or chess.E2
+        (the board calibration plus its jawOffset)."""
         sq = chess.parse_square(square_name_or_int) if isinstance(square_name_or_int, str) else square_name_or_int
-        return self._cell(chess.square_file(sq), chess.square_rank(sq))
+        return self._jaw(self._cell(chess.square_file(sq), chess.square_rank(sq)))
 
     def capture_slot_to_steps(self, slot):
         """
@@ -284,8 +334,17 @@ class ArmKinematics:
         """
         slot = max(0, min(31, slot))
         if self.cal["grave0"]:
-            return self._cell(slot % 8, slot // 8, origin=self.cal["grave0"])
-        return self.cell_to_steps(8 + slot // 8, slot % 8)
+            return self._jaw(self._cell(slot % 8, slot // 8, origin=self.cal["grave0"]))
+        return self._jaw(self.cell_to_steps(8 + slot // 8, slot % 8))
+
+    def capture_slot_to_mat_mm(self, slot):
+        """Mat (x, y) mm of a capture slot's centre (the camera loop's target), from its steps."""
+        slot = max(0, min(31, slot))
+        if self.cal["grave0"]:
+            c = self.steps_to_cell(*self._cell(slot % 8, slot // 8, origin=self.cal["grave0"]))
+        else:
+            c = (8 + slot // 8, slot % 8)
+        return ((c[0] + 0.5) * CELL_MM, (c[1] + 0.5) * CELL_MM)
 
     # ---------- heights ----------
     def _track(self):
@@ -309,10 +368,25 @@ class ArmKinematics:
         return int(round((h0 - h_mm) / float(t["mm_per_step"])))
 
     def heights(self, piece=None):
+        zg, zr = self._heights(piece)
+        dz = self._jaw_z()
+        return (max(0, zg + dz), max(0, zr + dz)) if zg > 0 else (zg, zr)
+
+    def _heights(self, piece=None):
         """(z_grab, z_release) in Z steps for a piece ('P', 'n', ... or None). Z counts down:
         0 is the top, so a smaller Z is higher. From the camera model and config.PIECE_GRIP_MM
-        when there is one, else the calibration's zPick / zPlace."""
+        when there is one, else the calibration's zPick / zPlace. A zPick taught by hand
+        (board calibration, > 0) wins over the camera model: it is the same for every piece
+        (the jaws' sponges take up the size difference)."""
         t = self._track()
+        taught = int(self.cal.get("zPick") or 0)
+        if taught > 0:
+            zp = self.cal.get("zPlace")
+            if zp is None and t is not None:
+                zp = taught - int(round(float(getattr(config, "PLACE_RAISE_MM", 1.0)) / float(t["mm_per_step"])))
+            elif zp is None:
+                zp = taught - int(round(float(getattr(config, "PLACE_RAISE_MM", 1.0)) * 100))   # Z: 100 steps/mm
+            return taught, max(0, int(zp))
         if t is not None:
             h = float(getattr(config, "PIECE_GRIP_MM", {}).get((piece or "p").lower(), 22.0))
             floor = self._z_at(t, float(getattr(config, "GRIP_FLOOR_MM", 2.0)), closed=True)
@@ -354,7 +428,7 @@ class ArmKinematics:
         def pick(x, y, name, piece, mat=None):
             z_grab, _ = self.heights(piece)
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": f"Hover above {name}",
-                              "mat": mat, "where": name})
+                              "mat": mat, "where": name, "locate": piece or "p"})
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_grab, "gripper": "GRIP",
                               "desc": f"Lower and GRIP the {piece_name(piece)} at {name}", "mat": mat, "where": name, "check": "grab"})
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": "Lift piece to safe travel height",
@@ -384,7 +458,7 @@ class ArmKinematics:
                 cap_sq = to_sq
             slot = 32 - len(board.piece_map())   # pieces already off the board
             pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq), sym(cap_sq), self.square_to_mat_mm(cap_sq))
-            place(*self.capture_slot_to_steps(slot), f"capture slot {slot}", sym(cap_sq))
+            place(*self.capture_slot_to_steps(slot), f"capture slot {slot}", sym(cap_sq), self.capture_slot_to_mat_mm(slot))
 
         # STEP 2 + 3: the moving piece
         pick(*self.square_to_steps(from_sq), from_name, sym(from_sq), self.square_to_mat_mm(from_sq))
@@ -430,7 +504,19 @@ class ArmKinematics:
         z_up = min(p["z"] for p in waypoints)        # the highest Z of the plan = travel height
         grip = None
         waypoints = [dict(p) for p in waypoints]
+        located = self._locate_pieces(waypoints, z_up)
+        planned = [(p["x"], p["y"]) for p in waypoints]     # from the steps model, before any camera fix
+        grab_z = None                                # the Z the last piece was gripped at: it is put down at the same Z
         for i, pt in enumerate(waypoints):
+            if pt["gripper"] == "OPEN" and pt["z"] != z_up and grab_z is not None:
+                pt["z"] = grab_z                     # release at the same Z it was picked at
+            new_spot = i == 0 or planned[i] != planned[i - 1]
+            if new_spot:                             # first stop over a new spot: start from the slip measured last
+                dx, dy = self._drift_now()
+                j = i
+                while (dx or dy) and j < len(waypoints) and planned[j] == planned[i]:
+                    waypoints[j]["x"], waypoints[j]["y"] = max(0, planned[j][0] + dx), max(0, planned[j][1] + dy)
+                    j += 1
             if on_step:
                 on_step(i, pt)
             print(f"  [{i + 1}/{len(waypoints)}] {pt['desc']} -> x {pt['x']} y {pt['y']} z {pt['z']} {pt['gripper']}")
@@ -441,22 +527,117 @@ class ArmKinematics:
             self._move(x=pt["x"], y=pt["y"])
             if not lifting:
                 self._move(z=pt["z"])
-            if pt.get("mat"):                         # camera check: hovering, and again once lowered
+            lowered = pt["z"] != z_up
+            if lowered:
+                self._settle_z(pt["z"], pt["desc"])     # Z read back twice, both on target
+            if pt.get("mat"):                         # camera loop: hovering, and again once lowered
                 ox, oy = pt["x"], pt["y"]
-                nx, ny = self.vision_fix(ox, oy, pt["mat"], pt["z"], pt["desc"])
+                grab = pt.get("check") == "grab"
+                nx, ny = self.vision_fix(ox, oy, pt["mat"], pt["z"], pt["desc"], fix_z=grab,
+                                         confirm=int(getattr(config, "GRAB_CONFIRM", 2)) if grab else 1)
+                if lowered and self.last_fix.get("z") not in (None, pt["z"]):
+                    pt["z"] = self.last_fix["z"]       # retries grab at the height the camera found
                 for q in waypoints[i:]:              # the lower / lift above the same square follow the nudge
                     if (q["x"], q["y"]) != (ox, oy):
                         break
                     q["x"], q["y"] = nx, ny
+                if self.last_fix.get("ok"):          # the slip the camera found here: the next stop's first guess
+                    self._set_drift(nx - planned[i][0], ny - planned[i][1])
             if pt.get("check") == "carry" and self.jaws_shut():
                 raise GantryError(f"the piece fell out of the jaws on the way to {pt.get('where', 'its square')} - "
                                   f"put it on its square by hand and press Done")
             if pt["gripper"] != grip:
-                g.grip("close" if pt["gripper"] == "GRIP" else "open")
+                g.grip(self.close_cmd() if pt["gripper"] == "GRIP" else "open")
                 time.sleep(settle)   # let the jaws settle before checking / lifting
                 grip = pt["gripper"]
                 if pt.get("check") == "grab":
                     self._grab_or_retry(pt, z_up, settle)
+                    grab_z = pt["z"]
+        if located and waypoints and waypoints[-1].get("desc") == "Return to park position":
+            time.sleep(0.5)                          # the camera's picture from after the gantry stopped
+            self._check_emptied(located)
+
+    def _settle_z(self, z, what=""):
+        """Lowered: waits until the gantry stops, then reads Z back twice (Z_SETTLE_S apart); both
+        must be z. Sends Z again once if not; raises GantryError if it still is not there."""
+        from gantry import GantryError
+        g, wait = self.gantry, float(getattr(config, "Z_SETTLE_S", 0.25))
+        for attempt in range(2):
+            g.wait_idle(timeout=30)
+            reads = []
+            for _ in range(2):
+                time.sleep(wait)
+                reads.append(((g.status or {}).get("pos") or [None] * 3)[2])
+            if all(r == z for r in reads):
+                print(f"  [Z] {what}: Z {z} checked twice")
+                return
+            print(f"  [Z] {what}: Z read {reads}, want {z} - sending Z again")
+            self._move(z=z)
+        raise GantryError(f"Z did not settle at {z} ({what}): read {reads}")
+
+    def _locate_pieces(self, waypoints, z_up):
+        """Before the move, with the gantry parked out of the camera's way: finds every piece the
+        plan picks up (one picture) and moves its hover / grab / lift points over the piece
+        itself. Returns {square name: mat mm of its centre} for the squares to check afterwards
+        (empty once the move is done), or {} when the camera cannot help."""
+        loc = self.piece_fn() if (self.piece_fn and getattr(config, "PIECE_LOCATE", False)) else None
+        if loc is None or loc.empty is None:
+            return {}
+        picks = [(i, p) for i, p in enumerate(waypoints) if p.get("locate") and p.get("mat")]
+        if not picks:
+            return {}
+        ref = (loc.meta or {}).get("gantry")
+        if ref and loc._parked_check():              # park where the empty picture was taken
+            print(f"  [pieces] parking at {ref[:2]} so the camera sees the board")
+            self._move(z=min(z_up, int(ref[2])))
+            self._move(x=int(ref[0]), y=int(ref[1]))
+            self._move(z=int(ref[2]))
+        res = loc.locate_many([(p["where"], p["mat"], p["locate"]) for _, p in picks], debug=True)
+        for i, p in picks:
+            r = res.get(p["where"]) or {}
+            entry = {"square": p["where"], "piece": p["locate"], "t": time.time()}
+            if r.get("found") and r.get("trusted"):
+                ex, ey = r["mat"][0] - p["mat"][0], r["mat"][1] - p["mat"][1]
+                dx, dy = self._mm_delta_to_steps(p["mat"][0], p["mat"][1], ex, ey)
+                ox, oy = p["x"], p["y"]
+                for q in waypoints[i:]:                 # hover, grab and lift share the square's x / y
+                    if (q["x"], q["y"]) != (ox, oy):
+                        break
+                    q["x"], q["y"] = ox + dx, oy + dy
+                    if q.get("mat"):
+                        q["mat"] = list(r["mat"])        # the camera check aims at the piece too
+                entry.update(shift_mm=r["shift_mm"], steps=[dx, dy], result=f"aiming at the piece ({r['dist_mm']:.1f} mm off centre)")
+            else:
+                entry["result"] = "square centre: " + (r.get("error") or r.get("why") or "not found")
+            print(f"  [pieces] {p['where']}: {entry['result']}")
+            self.piece_log = (self.piece_log + [entry])[-20:]
+        places = {p.get("where") for p in waypoints if p.get("check") == "carry"}     # squares a piece is put on
+        return {p["where"]: p["mat"] for _, p in picks if p["where"] not in places}
+
+    def _check_emptied(self, squares):
+        """After the move, parked again: each square the plan took a piece from (and put none on)
+        must look empty. Raises GantryError naming the squares that still hold a piece."""
+        from gantry import GantryError
+
+        loc = self.piece_fn() if self.piece_fn else None
+        if loc is None or not squares:
+            return
+        left = []
+        for name, mat in squares.items():
+            ok = loc.is_empty(mat)
+            print(f"  [pieces] {name} after the move: " + ("empty" if ok else "not checked" if ok is None else "STILL HAS A PIECE"))
+            if ok is False:
+                left.append(name)
+        if left:
+            raise GantryError(f"a piece is still on {', '.join(left)}: the grab missed. "
+                              f"Finish the move by hand and press Done, or Resume to try again")
+
+    @staticmethod
+    def close_cmd():
+        """What 'grip' gets to hold a piece: config.GRIP_CLOSE_DEG (squeeze the sponges just
+        enough), or "close" (the Uno's close angle) when it is None."""
+        deg = getattr(config, "GRIP_CLOSE_DEG", None)
+        return "close" if deg is None else str(int(deg))
 
     def jaws_shut(self):
         """True when the jaws have closed on nothing (the gripper's closed switch), False when
@@ -488,54 +669,121 @@ class ArmKinematics:
                 pt["x"], pt["y"] = self.vision_fix(pt["x"], pt["y"], pt["mat"], z_up, f"retry grab at {where}")
                 self._move(x=pt["x"], y=pt["y"])
             self._move(z=pt["z"])
-            g.grip("close")
+            if pt.get("mat"):                        # and again once lowered, height included
+                pt["x"], pt["y"] = self.vision_fix(pt["x"], pt["y"], pt["mat"], pt["z"], f"retry grab at {where} (lowered)", fix_z=True)
+                pt["z"] = self.last_fix.get("z", pt["z"])
+            g.grip(self.close_cmd())
             time.sleep(settle)
         raise GantryError(f"no piece caught at {where}: the jaws closed on nothing {tries} times. "
                           f"Check the piece is centred on its square (or the grab height), then Resume")
 
-    def vision_fix(self, x, y, target_mm, z, what=""):
-        """With the gantry stopped at (x, y) steps over a square whose centre is target_mm on the
-        mat: the camera measures where the jaws really are and the gantry is nudged by the
-        difference (config.VISION_PASSES times at most). Returns the (x, y) steps it ends at.
-        Nothing moves when the camera is off, the marker is hidden, the height is not taught
-        at this Z (logged only), or the error is implausibly large."""
+    def _tcp_taught(self):
+        """True once the camera's TCP was taught with the jaws centred by hand (vision teach):
+        the camera's jaw point then is the real one and the jaw offset is no longer added to its target."""
+        try:
+            import gripper_tracker as gt
+            return int((gt.load_track().get("fit") or {}).get("n_truth") or 0) > 0
+        except Exception:
+            return False
+
+    def _drift_now(self):
+        """The slip [dx, dy] steps, kept on the gantry link (shared by every ArmKinematics on it)."""
+        g = self.gantry
+        hc = getattr(g, "home_count", None)
+        if getattr(g, "_slip_home", "unset") != hc:
+            g.slip, g._slip_home = [0, 0], hc
+        return list(g.slip)
+
+    def _set_drift(self, dx, dy):
+        self._drift_now()
+        self.gantry.slip = [int(dx), int(dy)]
+
+    def vision_fix(self, x, y, target_mm, z, what="", fix_z=False, z_target=None, confirm=1):
+        """Closed loop on the camera: with the gantry stopped at (x, y, z) steps over a point whose
+        centre is target_mm on the mat, the camera measures where the jaws really are (gripper
+        markers) and the gantry is nudged by the difference until it is within VISION_MIN_MM
+        (VISION_PASSES rounds at most). The steps are only the first guess: belts and the lead
+        screw slip, the camera does not. fix_z: also set the height the camera measures to the
+        height Z z_target (default z) should give, through the gripper model.
+        Returns the (x, y) steps it ends at; the Z it ends at is in self.last_fix["z"].
+        Falls back to the steps (logged) when the camera is off, the markers are hidden, the
+        model is not trusted at this Z, or the error is implausibly large."""
+        self.last_fix = {"ok": False, "z": z, "passes": 0}
         vis = self.vision_fn() if self.vision_fn else None
         if vis is None or not getattr(config, "VISION_CORRECT", False):
             return x, y
         lo, hi = getattr(config, "VISION_MIN_MM", 0.5), getattr(config, "VISION_MAX_MM", 25.0)
-        tx, ty = float(target_mm[0]), float(target_mm[1])
-        for n in range(max(1, int(getattr(config, "VISION_PASSES", 4)))):
+        jx, jy = (0.0, 0.0) if self._tcp_taught() else self._jaw_mm(x, y)
+        tx, ty = float(target_mm[0]) + jx, float(target_mm[1]) + jy
+        z_goal = z if z_target is None else z_target
+        fix_z = fix_z and getattr(config, "VISION_Z", False)
+        z_lo, z_hi = getattr(config, "VISION_Z_MIN_MM", 1.0), getattr(config, "VISION_Z_MAX_MM", 8.0)
+        h_goal = None
+        if fix_z:
+            try:
+                h_goal = vis.model().h_at(z_goal)
+            except Exception:
+                fix_z = False
+        passes = max(1, int(getattr(config, "VISION_PASSES", 6))) + max(0, confirm - 1)
+        hits = 0                                    # on-target readings in a row (confirm: how many needed)
+        for n in range(passes):
             time.sleep(getattr(config, "VISION_SETTLE_S", 0.3))
             try:
                 r = vis.measure(z)
             except Exception as e:
                 r = {"error": f"{type(e).__name__}: {e}"}
-            entry = {"what": what, "pass": n + 1, "steps": [x, y], "target": [tx, ty], "t": time.time()}
+            entry = {"what": what, "pass": n + 1, "steps": [x, y], "z": z, "target": [round(tx, 2), round(ty, 2)], "t": time.time()}
+            self.last_fix["passes"] = n + 1
             if "error" in r:
-                entry["result"] = "skipped: " + r["error"]
+                entry["result"] = "steps only (camera: " + r["error"] + ")"
                 self._vlog(entry)
                 break
             ex, ey = tx - r["mat"][0], ty - r["mat"][1]
             d = math.hypot(ex, ey)
             entry.update(seen=r["mat"], err_mm=[round(ex, 2), round(ey, 2)], dist_mm=round(d, 2))
+            self.last_fix["dist_mm"] = round(d, 2)
             if not r["trusted"]:
-                entry["result"] = "measured only: the camera's gripper model is not calibrated at this Z"
+                entry["result"] = "steps only: the camera's gripper model is not calibrated at this Z"
                 self._vlog(entry)
                 break
-            if d < lo:
-                entry["result"] = "on target"
+            # height: only when the markers measured it themselves (not the Z model's guess)
+            dz = 0
+            if fix_z and h_goal is not None and r.get("h_from") == "markers":
+                dh = float(r["height_mm"]) - h_goal               # + = the jaws are too high
+                entry["err_h_mm"] = round(dh, 2)
+                if z_lo <= abs(dh) <= z_hi:
+                    dz = int(round(dh / vis.model().mps))           # Z counts down: + steps = lower
+                elif abs(dh) > z_hi:
+                    entry["z_note"] = f"height off by {dh:.1f} mm: more than VISION_Z_MAX_MM, Z not moved"
+            if d < lo and not dz:
+                hits += 1
+                self.last_fix["ok"] = True
+                if hits < confirm:
+                    entry["result"] = f"on target ({hits}/{confirm}), looking again"
+                    self._vlog(entry)
+                    continue
+                entry["result"] = "on target" + (f" ({hits}/{confirm})" if confirm > 1 else "")
                 self._vlog(entry)
                 break
+            hits = 0
             if d > hi:
-                entry["result"] = f"not moved: {d:.1f} mm is more than VISION_MAX_MM ({hi})"
+                entry["result"] = f"steps only: {d:.1f} mm is more than VISION_MAX_MM ({hi}) - marker misread?"
                 self._vlog(entry)
                 break
-            nx, ny = self._mm_delta_to_steps(tx, ty, ex, ey)
-            nx, ny = x + nx, y + ny
-            entry["result"] = f"nudged to {nx}, {ny}"
+            nx, ny = (x, y) if d < lo else tuple(a + b for a, b in zip((x, y), self._mm_delta_to_steps(tx, ty, ex, ey)))
+            nz = z + dz
+            entry["result"] = f"nudged to {nx}, {ny}" + (f", Z {nz}" if dz else "")
             self._vlog(entry)
-            self._move(x=nx, y=ny)
-            x, y = nx, ny
+            if (nx, ny) != (x, y):
+                self._move(x=nx, y=ny)
+            if dz:
+                self._move(z=nz)
+            x, y, z = nx, ny, nz
+            self.last_fix.update(ok=True, z=z)
+        else:
+            self._vlog({"what": what, "pass": passes, "steps": [x, y], "z": z, "t": time.time(),
+                        "result": f"stopped after {passes} passes (VISION_PASSES): {self.last_fix.get('dist_mm')} mm "
+                                  f"off before the last nudge, not checked again"})
         return x, y
 
     def _mm_delta_to_steps(self, tx, ty, ex, ey):

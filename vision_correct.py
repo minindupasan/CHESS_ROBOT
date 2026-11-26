@@ -86,7 +86,7 @@ class GripperVision:
         self.frame_fn = frame_fn
         self.calib_file = calib_file
         self.cfg = load()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.last = None                    # the latest measurement, for the dashboard
         self._K = None
         self.det = AP.make_detector(cornerRefinementMethod=cv2.aruco.CORNER_REFINE_SUBPIX,
@@ -100,17 +100,61 @@ class GripperVision:
             self._K = (np.float64(z["K"]), np.float64(z["dist"]), tuple(int(v) for v in z["size"]))
         return self._K
 
-    def _pose(self):
-        bp = self.cfg.get("board_pose")
+    def _pose(self, bp=None):
+        """(R, t) of the mat in the camera: `bp` ({"rv", "tv"}) or the saved board_pose."""
+        bp = bp or self.cfg.get("board_pose")
         if not bp:
             return None
         R, _ = cv2.Rodrigues(np.float64(bp["rv"]))
         return R, np.float64(bp["tv"]).reshape(3)
 
-    def hit(self, px, h):
+    def pose_from_grid(self, frame):
+        """The mat's pose {"rv", "tv"} in a raw picture, from the 12 x 8 grid's outer corners
+        (board_vision.find_board): mat (0, 0), (600, 0), (600, 400), (0, 400)."""
+        import board_vision as bv
+        r = bv.find_board(frame)
+        if not r.get("ok"):
+            raise RuntimeError("the mat grid was not found: " + str(r.get("message")))
+        K, D, _ = self._intrinsics()
+        obj = np.float64([[0, 0, 0], [600, 0, 0], [600, 400, 0], [0, 400, 0]])
+        ok, rv, tv = cv2.solvePnP(obj, np.float64(r["corners"]), K, D, flags=cv2.SOLVEPNP_IPPE)
+        if not ok:
+            raise RuntimeError("could not work out the mat's pose from the grid")
+        return {"rv": [float(v) for v in rv.ravel()], "tv": [float(v) for v in tv.ravel()]}
+
+    def refresh_pose(self, frame=None, why="asked"):
+        """Measures the mat's pose again from the grid in a picture (the live one by default),
+        checks it against the corner markers in view and saves it as board_pose. The pose it
+        replaces is kept as board_pose_legacy (the pictures logged with it are fitted with it).
+        Returns {"ok", "markers_px", "shift_px", ...}; raises RuntimeError when it cannot."""
+        frame = self.frame_fn() if frame is None else frame
+        if frame is None:
+            raise RuntimeError("no picture from the camera")
+        bp = self.pose_from_grid(frame)
+        look = self._look(frame) if hasattr(self, "_look") else {}
+        look = {i: p for i, p in look.items() if i in BOARD_MARKER_XY}
+        old = self.cfg.get("board_pose")
+        new_err = self.camera_check(look, bp) if look else None
+        old_err = self.camera_check(look, old) if (look and old) else None
+        if new_err is not None and new_err > float(self.cfg["camera_moved_px"]):
+            raise RuntimeError(f"the grid's pose puts the corner markers {new_err:.0f} px off: not saved")
+        d = load()
+        if old and not d.get("board_pose_legacy"):
+            d["board_pose_legacy"] = old          # the pose the logged pictures were taken with
+        bp["t"] = round(time.time(), 2)
+        bp["why"] = why
+        d["board_pose"] = bp
+        save(d)
+        self.cfg = d
+        print(f"[camera] mat pose measured again from the grid ({why}): corner markers "
+              f"{'-' if new_err is None else f'{new_err:.1f} px'} (old pose {'-' if old_err is None else f'{old_err:.0f} px'})")
+        return {"ok": True, "markers": sorted(look), "markers_px": None if new_err is None else round(new_err, 1),
+                "old_pose_px": None if old_err is None else round(old_err, 1), "pose": bp}
+
+    def hit(self, px, h, pose=None):
         """Mat (x, y) mm where the line of sight through undistorted pixel px is h mm above the mat."""
         K = self._intrinsics()[0]
-        R, t = self._pose()
+        R, t = pose or self._pose()
         cam = -R.T @ t
         d = R.T @ np.linalg.inv(K) @ np.array([px[0], px[1], 1.0])
         s = (-h - cam[2]) / d[2]            # above the mat is -z in the mat frame
@@ -178,10 +222,10 @@ class GripperVision:
             out[i] = _centre(u)
         return out
 
-    def camera_check(self, look):
-        """Pixels between the corner markers seen and where the saved mat pose puts them (None = none seen)."""
+    def camera_check(self, look, bp=None):
+        """Pixels between the corner markers seen and where the saved mat pose (or `bp`) puts them (None = none seen)."""
         K = self._intrinsics()[0]
-        R, t = self._pose()
+        R, t = self._pose(bp)
         rv = cv2.Rodrigues(R)[0]
         errs = []
         for i, xy in BOARD_MARKER_XY.items():

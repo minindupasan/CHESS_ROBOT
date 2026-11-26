@@ -54,6 +54,7 @@ class GantryLink:
         self.on_cal = None                  # called with board_cal after every listing
         self._cal_rows = {}
         self.busy_reason = None             # set while the game loop is driving the robot
+        self.home_count = 0                 # +1 on every "@HOME ... ok" (step counters reset; the arm drops its drift guess)
         self.ser = None
         self.sim = None
         self.closed = False
@@ -115,7 +116,10 @@ class GantryLink:
                     "grip_sw": int(p[16]) if len(p) > 16 and p[16].isdigit() else None,
                 }
         else:
+            if line.startswith("@HOME ") and " ok" in line:
+                self.home_count += 1
             if line.startswith("@BOOT"):
+                self.home_count += 1
                 self.boot = line[6:]
                 self.replay = {"BOOT": line}
             elif line.startswith("@C "):

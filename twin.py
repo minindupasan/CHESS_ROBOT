@@ -144,6 +144,11 @@ class Twin:
         self.cond = threading.Condition()
         self.latest, self.pose_n = None, 0
         threading.Thread(target=self._pose_loop, daemon=True).start()
+        # camera sync (real robot): where the ArUco markers put the jaws vs where the steps do
+        self.cam = None                          # latest camera look {"t", "jaw", "steps_jaw", "h_from"}
+        self.cam_off = None                      # smoothed camera - steps jaw point (mm, x y h)
+        self._cam_home = None
+        threading.Thread(target=self._cam_loop, daemon=True).start()
 
     # ---------------------------------------------------------------- modes
     def _sim(self):
@@ -341,7 +346,7 @@ class Twin:
         out = []
         for col in range(g["cols"]):
             for row in range(g["rows"]):
-                x, y = self.arm.cell_to_steps(col, row)
+                x, y = self.arm.cell_to_jaw_steps(col, row)
                 out.append({"col": col, "row": row, "name": self.cell_name(col, row),
                             "steps": [x, y], "reach": self.reach(x, y)})
         return {"cells": out, "zPick": cal["zPick"], "zTravel": cal["zTravel"]}
@@ -364,8 +369,18 @@ class Twin:
                 tphys = [t + o for t, o in zip(self.sim_g.tgt, self.sim_g.off)]
                 tjaw = self.world.finger_point(*tphys).tolist()
             else:
-                jaw = self.steps_to_jaw(*st["pos"], cal=cal)
-                tjaw = self.steps_to_jaw(*st["tgt"], cal=cal)
+                jaw = self.real_jaw(st["pos"], cal)
+                tjaw = self.real_jaw(st["tgt"], cal)
+                src = "steps"
+                off = self._cam_offset()
+                if off is not None:                  # the camera's correction: model follows the real gripper
+                    jaw = [a + b for a, b in zip(jaw, off)]
+                    tjaw = [a + b for a, b in zip(tjaw, off)]
+                    src = "camera" if self.cam and time.time() - self.cam["t"] < 1.5 else "steps + last camera fix"
+                out["jaw_src"] = src
+                if self.cam:
+                    out["cam"] = {"age_s": round(time.time() - self.cam["t"], 2), "jaw": self.cam["jaw"],
+                                  "off": [round(v, 2) for v in (off or [0, 0, 0])], "h_from": self.cam["h_from"]}
                 phys = self.jaw_to_phys(jaw)
             out["jaw"] = [round(v, 2) for v in jaw]
             out["tjaw"] = [round(v, 2) for v in tjaw]
@@ -375,6 +390,72 @@ class Twin:
         except Exception as e:                   # e.g. a calibration without vectors yet
             out["error"] = str(e)
         return out
+
+    def real_jaw(self, pos, cal=None):
+        """Where the steps put the jaw point (mat x, y, tip h mm), the jaw offset taken out
+        (the steps include it so the jaws, not the camera point, land on the square)."""
+        cal = cal or self.arm.cal
+        jx, jy = self.arm._jaw_steps()
+        jaw = self.steps_to_jaw(pos[0] - jx, pos[1] - jy, pos[2], cal=cal)
+        vis = self.arm.vision_fn() if self.arm.vision_fn else None
+        if vis is not None:                      # height from the camera's gripper model, not the touch-off guess
+            try:
+                mdl = vis.model()
+                if mdl.h0 is not None:
+                    jaw[2] = mdl.h_at(pos[2])
+            except Exception:
+                pass
+        return jaw
+
+    def _cam_offset(self):
+        hc = getattr(self.link, "home_count", None)
+        if hc != self._cam_home:                 # homed: the counters are exact again
+            self._cam_home, self.cam_off = hc, None
+        return self.cam_off
+
+    def _cam_loop(self):
+        """Real robot: looks at the gripper markers ~4 times a second and keeps the camera - steps
+        offset of the jaw point. Pictures lag the motors, so the offset is only updated while the
+        gantry is (nearly) still; during a move the steps carry the model with the last offset."""
+        import config
+        while True:
+            time.sleep(0.25)
+            try:
+                if self.mode != "real" or not getattr(config, "TWIN_CAMERA_SYNC", True):
+                    continue
+                vis = self.arm.vision_fn() if self.arm.vision_fn else None
+                st = self.link.status
+                if vis is None or st is None or st["homed"] != 7:
+                    continue
+                still = all(abs(v) < 30 for v in st.get("vel", [0, 0, 0]))
+                if not still:
+                    continue
+                pos = list(st["pos"])
+                if not vis.lock.acquire(blocking=False):     # a camera fix is running: leave it the camera
+                    continue
+                try:
+                    r = vis.measure(pos[2], n=1, log=None, skip=1, keep=False)
+                finally:
+                    vis.lock.release()
+                st2 = self.link.status
+                if "error" in r or not r.get("trusted") or st2 is None or list(st2["pos"]) != pos:
+                    continue
+                cx, cy = r["mat"]
+                if not self.arm._tcp_taught():   # untaught camera point: the real jaws sit the jaw offset back
+                    jx, jy = self.arm._jaw_mm(pos[0], pos[1])
+                    cx, cy = cx - jx, cy - jy
+                cam = [cx, cy, float(r["height_mm"])]
+                sj = self.real_jaw(pos)
+                new = [cam[0] - sj[0], cam[1] - sj[1], (cam[2] - sj[2]) if r.get("h_from") == "markers" else 0.0]
+                old = self._cam_offset()
+                self.cam_off = new if old is None else [0.5 * a + 0.5 * b for a, b in zip(old, new)]
+                if old is not None and r.get("h_from") != "markers":
+                    self.cam_off[2] = old[2]     # keep the last height the markers measured
+                self.cam = {"t": time.time(), "jaw": [round(v, 2) for v in cam], "steps_jaw": [round(v, 2) for v in sj],
+                            "h_from": r.get("h_from")}
+            except Exception as e:
+                print(f"[twin] camera sync: {e}")
+                time.sleep(2)
 
     def _pose_loop(self):
         k = 0
@@ -414,10 +495,12 @@ class Twin:
             if st["homed"] != 7 and self.mode == "real":
                 raise GantryError("the robot is not homed - press Home all first")
             cal = self._cal()
-            x, y = self.arm.cell_to_steps(col, row)
+            x, y = self.arm.cell_to_jaw_steps(col, row)      # jaws over the centre (config.JAW_OFFSET_STEPS)
             if not self.reach(x, y):
                 raise GantryError(f"{self.cell_name(col, row)} is outside the gantry's travel (x {x}, y {y})")
             zt, zp = cal["zTravel"], cal["zPick"]
+            if zp and self.mode == "real":
+                zp += self.arm.jaw_offset()[2]               # jaw offset Z (+ = lower)
             here = self.steps_to_jaw(*st["pos"], cal=cal)
             path = [here, self.steps_to_jaw(st["pos"][0], st["pos"][1], zt, cal), self.steps_to_jaw(x, y, zt, cal)]
             if lower:
@@ -445,17 +528,26 @@ class Twin:
             self._phase("lift", "Lifting to the travel height")
             self.arm._move(z=zt)
             self._phase("travel", f"Crossing to {name}")
+            real = self.mode == "real" and self.arm.vision_fn
+            x0, y0 = x, y                            # from the steps model
+            if real:                                 # start from the slip the camera measured last
+                dx, dy = self.arm._drift_now()
+                x, y = max(0, x + dx), max(0, y + dy)
             self.arm._move(x=x, y=y)
-            if self.mode == "real" and self.arm.vision_fn:
+            if real:
                 self._phase("camera", f"Camera check over {name}")
                 x, y = self.arm.vision_fix(x, y, centre, zt, f"goto {name}")
+                if self.arm.last_fix.get("ok"):
+                    self.arm._set_drift(x - x0, y - y0)
             if lower:
                 self._phase("lower", f"Lowering onto {name}")
                 self.arm._move(z=zp)
                 time.sleep(0.8)
                 if self.mode == "real" and self.arm.vision_fn:
                     self._phase("camera", f"Centring the jaws on {name}")
-                    x, y = self.arm.vision_fix(x, y, centre, zp, f"goto {name} (lowered)")
+                    x, y = self.arm.vision_fix(x, y, centre, zp, f"goto {name} (lowered)", fix_z=True)
+                    if self.arm.last_fix.get("ok"):
+                        self.arm._set_drift(x - x0, y - y0)
             res = self._landing(centre)
             if lower:
                 self._phase("raise", "Back up to the travel height")
