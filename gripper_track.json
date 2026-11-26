@@ -4,20 +4,20 @@
  },
  "yaw90": 0,
  "rot": [
-  -0.007713,
-  -0.06941,
-  -0.017735
+  0.014168,
+  -0.064716,
+  -0.068998
  ],
  "marker_fix": {
   "back": [
    0.0,
-   0.083,
-   -0.17
+   -0.524,
+   -0.085
   ],
   "extender": [
    0.0,
-   -0.011,
-   -0.323
+   -0.039,
+   -0.364
   ]
  },
  "plate_offset": {
@@ -31,8 +31,8 @@
   0.0,
   0.0
  ],
- "h0": 150.545,
- "mm_per_step": 0.0099578,
+ "h0": 150.275,
+ "mm_per_step": 0.0100308,
  "z_steps_per_mm": 100.0,
  "z_spm_sigma": 0.01,
  "top_to_tip_mm": 100.0,
@@ -40,59 +40,59 @@
  "top_marker_mm": 22.32,
  "top_h_sigma": 2.0,
  "lean": [
-  -9.51e-05,
-  5.72e-05
+  -9.36e-05,
+  5.6e-05
  ],
  "h0_prior": 125.0,
- "h_sigma": 0.54,
+ "h_sigma": 0.41,
  "px_sigma": 0.5,
  "max_resid_px": 6.0,
  "z_margin": 6000,
  "obs_since": 1795620665.38,
  "fit": {
   "ok": true,
-  "t": 1795622374.762471,
-  "n_obs": 48,
-  "n_sites": 6,
+  "t": 1795622913.621712,
+  "n_obs": 137,
+  "n_sites": 73,
   "n_truth": 0,
   "n_touch": 0,
-  "multi_marker_pictures": 36,
+  "multi_marker_pictures": 109,
   "sites_multi_z": 6,
   "multi_z": true,
   "z_range": [
    0,
    13800
   ],
-  "rms_px": 1.8,
-  "worst_px": 4.46,
+  "rms_px": 1.35,
+  "worst_px": 6.61,
   "rms_px_by_marker": {
-   "back": 1.45,
-   "extender": 2.03,
-   "top": 1.77
+   "back": 1.03,
+   "extender": 1.59,
+   "top": 1.35
   },
   "yaw90": 0,
-  "h0_mm": 150.54,
-  "mm_per_step": 0.009958,
-  "h0_std_mm": 0.45,
-  "mm_per_step_std": 1.806982318968691e-05,
+  "h0_mm": 150.28,
+  "mm_per_step": 0.010031,
+  "h0_std_mm": 0.26,
+  "mm_per_step_std": 1.2825013842833589e-05,
   "tcp_fix_std_mm": [
    30.0,
    30.0
   ],
-  "z_work": 6834,
-  "h_at_z_work_mm": 82.5,
-  "h_at_z_work_std_mm": 0.5,
-  "tilt_deg": 4.13,
+  "z_work": 13600,
+  "h_at_z_work_mm": 13.86,
+  "h_at_z_work_std_mm": 0.3,
+  "tilt_deg": 5.48,
   "learned_ids": {},
   "plate_offset": {},
   "hs_cov": [
    [
-    0.2032604681,
-    -2.2803e-06
+    0.0696365063,
+    3.9e-07
    ],
    [
-    -2.2803e-06,
-    3e-10
+    3.899e-07,
+    2e-10
    ]
   ]
  }

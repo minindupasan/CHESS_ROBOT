@@ -31,7 +31,8 @@ DEFAULT_CALIBRATION = {
     "h8": [20000, 20000],     # centre of h8, 7 squares (350 mm) further
     "filesAlongY": False,     # True when files a..h run along the Y axis
     "zTravel": 0,             # Z that clears every piece while moving
-    "zPick": 32000,           # Z to grab a piece (quarter steps, 100/mm)
+    "zPick": 0,               # Z to grab a piece (quarter steps, 100/mm; 0 = not set). Only used
+                              # without the camera's gripper model: see config.PIECE_GRIP_MM
     "zPlace": None,           # Z to release a piece (None = same as zPick)
     "park": [640, 640],       # where the gripper waits between moves (~13 mm from home)
     "grave0": None,           # centre of capture slot 0 (None = one square past rank 8)
@@ -141,6 +142,14 @@ def save_calibration(new, gantry=None):
     return load_calibration()
 
 
+def piece_name(sym):
+    """'P' -> 'white pawn', 'n' -> 'black knight', None -> 'piece'."""
+    if not sym:
+        return "piece"
+    p = chess.Piece.from_symbol(sym)
+    return ("white " if p.color else "black ") + chess.piece_name(p.piece_type)
+
+
 class ArmKinematics:
     def __init__(self, gantry=None):
         if gantry is None:
@@ -153,6 +162,7 @@ class ArmKinematics:
         self.vision_log = []        # the latest camera checks (dashboard)
         self.use_corrections = True # add square_corrections.json (camera calibration) to the grid
         self._corr = (None, None)   # (mtime, table)
+        self.sim_fn = None          # () -> True while the simulator drives the gantry (no camera height model)
 
     def rotation(self):
         if self.rotation_fn:
@@ -277,6 +287,52 @@ class ArmKinematics:
             return self._cell(slot % 8, slot // 8, origin=self.cal["grave0"])
         return self.cell_to_steps(8 + slot // 8, slot % 8)
 
+    # ---------- heights ----------
+    def _track(self):
+        """The camera's fitted gripper model (gripper_track.json) when it may set the heights:
+        on the real robot, after a successful fit. None in the simulator or without a model."""
+        if self.sim_fn and self.sim_fn():
+            return None
+        try:
+            from gripper_tracker import load_track
+            t = load_track()
+        except Exception:
+            return None
+        if t.get("h0") is None or not t.get("mm_per_step") or not (t.get("fit") or {}).get("ok"):
+            return None
+        return t
+
+    @staticmethod
+    def _z_at(t, h_mm, closed=False):
+        """Z steps that put the (open, or closed) jaw tips h_mm above the mat."""
+        h0 = float(t["h0"]) - (float(t.get("closed_extra_mm") or 0.0) if closed else 0.0)
+        return int(round((h0 - h_mm) / float(t["mm_per_step"])))
+
+    def heights(self, piece=None):
+        """(z_grab, z_release) in Z steps for a piece ('P', 'n', ... or None). Z counts down:
+        0 is the top, so a smaller Z is higher. From the camera model and config.PIECE_GRIP_MM
+        when there is one, else the calibration's zPick / zPlace."""
+        t = self._track()
+        if t is not None:
+            h = float(getattr(config, "PIECE_GRIP_MM", {}).get((piece or "p").lower(), 22.0))
+            floor = self._z_at(t, float(getattr(config, "GRIP_FLOOR_MM", 2.0)), closed=True)
+            zg = min(self._z_at(t, h), floor)           # closing on nothing must still clear the mat
+            raise_steps = int(round(float(getattr(config, "PLACE_RAISE_MM", 1.0)) / float(t["mm_per_step"])))
+            return zg, max(0, zg - raise_steps)
+        zg = int(self.cal.get("zPick") or 0)
+        zp = self.cal.get("zPlace")
+        return zg, int(zp) if zp is not None else zg
+
+    def travel_z(self):
+        """Z to travel at: high enough that a held piece clears the tallest piece on the board
+        (config.TALLEST_PIECE_MM with the camera model), else the calibration's zTravel."""
+        zt = int(self.cal.get("zTravel") or 0)
+        t, tall = self._track(), getattr(config, "TALLEST_PIECE_MM", None)
+        if t is None or not tall:
+            return zt
+        hang = max(getattr(config, "PIECE_GRIP_MM", {"p": 22.0}).values())   # a held piece's base sits this far below the open tips
+        return max(0, min(zt if zt > 0 else 10 ** 9, self._z_at(t, float(tall) + float(getattr(config, "TRAVEL_MARGIN_MM", 10.0)) + hang)))
+
     # ---------- planning ----------
     def generate_move_trajectory(self, board, move):
         """
@@ -285,29 +341,36 @@ class ArmKinematics:
         also moves the rook, then the gripper parks.
 
         Returns a list of waypoints:
-            {"action": "MOVE", "x": steps, "y": steps, "z": steps, "gripper": "OPEN"|"GRIP", "desc": "..."}
-        The gripper state applies once the gantry reaches the point.
+            {"action": "MOVE", "x": steps, "y": steps, "z": steps, "gripper": "OPEN"|"GRIP", "desc": "...",
+             "check": "grab"|"carry"|None, "where": "e2", "mat": (x, y) mm or None}
+        The gripper state applies once the gantry reaches the point. "grab": the jaws must not
+        shut on nothing after closing there; "carry": they must still hold the piece there.
         """
         self.cal = load_calibration()
-        z_travel = self.cal["zTravel"]
-        z_pick = self.cal["zPick"]
-        z_place = self.cal["zPlace"] if self.cal["zPlace"] is not None else z_pick
+        z_travel = self.travel_z()
 
         waypoints = []
 
-        def pick(x, y, name, mat=None):
+        def pick(x, y, name, piece, mat=None):
+            z_grab, _ = self.heights(piece)
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": f"Hover above {name}",
-                              "mat": mat})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_pick, "gripper": "GRIP", "desc": f"Lower and GRIP piece at {name}",
-                              "mat": mat})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": "Lift piece to safe travel height"})
+                              "mat": mat, "where": name})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_grab, "gripper": "GRIP",
+                              "desc": f"Lower and GRIP the {piece_name(piece)} at {name}", "mat": mat, "where": name, "check": "grab"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": "Lift piece to safe travel height",
+                              "where": name})
 
-        def place(x, y, name, mat=None):
+        def place(x, y, name, piece, mat=None):
+            _, z_release = self.heights(piece)
             waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "GRIP", "desc": f"Transit above {name}",
-                              "mat": mat})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_place, "gripper": "OPEN", "desc": f"Place and RELEASE piece at {name}",
-                              "mat": mat})
-            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": "Clear piece"})
+                              "mat": mat, "where": name, "check": "carry"})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_release, "gripper": "OPEN",
+                              "desc": f"Place and RELEASE the {piece_name(piece)} at {name}", "mat": mat, "where": name})
+            waypoints.append({"action": "MOVE", "x": x, "y": y, "z": z_travel, "gripper": "OPEN", "desc": "Clear piece", "where": name})
+
+        def sym(sq):
+            p = board.piece_at(sq)
+            return p.symbol() if p else None
 
         from_sq, to_sq = move.from_square, move.to_square
         from_name, to_name = chess.square_name(from_sq), chess.square_name(to_sq)
@@ -320,12 +383,12 @@ class ArmKinematics:
             else:
                 cap_sq = to_sq
             slot = 32 - len(board.piece_map())   # pieces already off the board
-            pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq), self.square_to_mat_mm(cap_sq))
-            place(*self.capture_slot_to_steps(slot), f"capture slot {slot}")
+            pick(*self.square_to_steps(cap_sq), chess.square_name(cap_sq), sym(cap_sq), self.square_to_mat_mm(cap_sq))
+            place(*self.capture_slot_to_steps(slot), f"capture slot {slot}", sym(cap_sq))
 
         # STEP 2 + 3: the moving piece
-        pick(*self.square_to_steps(from_sq), from_name, self.square_to_mat_mm(from_sq))
-        place(*self.square_to_steps(to_sq), to_name, self.square_to_mat_mm(to_sq))
+        pick(*self.square_to_steps(from_sq), from_name, sym(from_sq), self.square_to_mat_mm(from_sq))
+        place(*self.square_to_steps(to_sq), to_name, sym(from_sq), self.square_to_mat_mm(to_sq))
         if move.promotion:
             waypoints[-1]["desc"] += f" (promotion: swap it for a {chess.piece_name(move.promotion)} by hand)"
 
@@ -335,8 +398,8 @@ class ArmKinematics:
                 chess.G1: (chess.H1, chess.F1), chess.C1: (chess.A1, chess.D1),
                 chess.G8: (chess.H8, chess.F8), chess.C8: (chess.A8, chess.D8),
             }[to_sq]
-            pick(*self.square_to_steps(rook_from), f"rook on {chess.square_name(rook_from)}", self.square_to_mat_mm(rook_from))
-            place(*self.square_to_steps(rook_to), chess.square_name(rook_to), self.square_to_mat_mm(rook_to))
+            pick(*self.square_to_steps(rook_from), chess.square_name(rook_from), sym(rook_from), self.square_to_mat_mm(rook_from))
+            place(*self.square_to_steps(rook_to), chess.square_name(rook_to), sym(rook_from), self.square_to_mat_mm(rook_to))
 
         # STEP 5: park
         px, py = self.cal["park"]
@@ -359,14 +422,20 @@ class ArmKinematics:
         if st is None or st["homed"] != 7:
             raise GantryError("robot is not homed - press Home all on the dashboard first")
 
-        z_travel = self.cal["zTravel"]
+        for pt in waypoints:
+            if pt.get("check") == "grab" and pt["z"] <= 0:
+                raise GantryError("no grabbing height: run the camera calibration (gripper model) "
+                                  "or set Z pick in the board calibration")
+        settle = float(getattr(config, "GRIP_SETTLE_S", 0.4))
+        z_up = min(p["z"] for p in waypoints)        # the highest Z of the plan = travel height
         grip = None
         waypoints = [dict(p) for p in waypoints]
         for i, pt in enumerate(waypoints):
             if on_step:
                 on_step(i, pt)
             print(f"  [{i + 1}/{len(waypoints)}] {pt['desc']} -> x {pt['x']} y {pt['y']} z {pt['z']} {pt['gripper']}")
-            lifting = pt["z"] == z_travel
+            z_now = (g.status or {}).get("pos", [0, 0, 0])[2]
+            lifting = pt["z"] <= z_now                # Z counts down: smaller = higher; go up before moving across
             if lifting:
                 self._move(z=pt["z"])
             self._move(x=pt["x"], y=pt["y"])
@@ -379,10 +448,50 @@ class ArmKinematics:
                     if (q["x"], q["y"]) != (ox, oy):
                         break
                     q["x"], q["y"] = nx, ny
+            if pt.get("check") == "carry" and self.jaws_shut():
+                raise GantryError(f"the piece fell out of the jaws on the way to {pt.get('where', 'its square')} - "
+                                  f"put it on its square by hand and press Done")
             if pt["gripper"] != grip:
                 g.grip("close" if pt["gripper"] == "GRIP" else "open")
-                time.sleep(0.25)   # let the jaws settle before lifting
+                time.sleep(settle)   # let the jaws settle before checking / lifting
                 grip = pt["gripper"]
+                if pt.get("check") == "grab":
+                    self._grab_or_retry(pt, z_up, settle)
+
+    def jaws_shut(self):
+        """True when the jaws have closed on nothing (the gripper's closed switch), False when
+        they are held open by a piece or open, None when the firmware does not report it."""
+        self.gantry.wait_idle(timeout=10)                   # also asks for a fresh status line
+        sw = (self.gantry.status or {}).get("grip_sw")
+        return None if sw is None else bool(sw & 2)
+
+    def _grab_or_retry(self, pt, z_up, settle):
+        """After closing at a grab point: if the jaws shut on nothing, open, rise, let the camera
+        re-centre, and try again (config.GRIP_RETRIES times). Raises GantryError if every try
+        missed, leaving the gripper open at the travel height."""
+        from gantry import GantryError
+
+        g, where = self.gantry, pt.get("where", "the square")
+        tries = 1 + max(0, int(getattr(config, "GRIP_RETRIES", 1)))
+        for n in range(1, tries + 1):
+            if not self.jaws_shut():
+                if n > 1:
+                    print(f"  [grab] caught the piece at {where} on try {n}")
+                return
+            print(f"  [grab] the jaws closed on nothing at {where} (try {n}/{tries})")
+            g.grip("open")
+            time.sleep(settle)
+            self._move(z=z_up)
+            if n == tries:
+                break
+            if pt.get("mat"):
+                pt["x"], pt["y"] = self.vision_fix(pt["x"], pt["y"], pt["mat"], z_up, f"retry grab at {where}")
+                self._move(x=pt["x"], y=pt["y"])
+            self._move(z=pt["z"])
+            g.grip("close")
+            time.sleep(settle)
+        raise GantryError(f"no piece caught at {where}: the jaws closed on nothing {tries} times. "
+                          f"Check the piece is centred on its square (or the grab height), then Resume")
 
     def vision_fix(self, x, y, target_mm, z, what=""):
         """With the gantry stopped at (x, y) steps over a square whose centre is target_mm on the

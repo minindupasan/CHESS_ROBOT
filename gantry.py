@@ -111,6 +111,8 @@ class GantryLink:
                     "lim": n[9], "homed": n[10], "en": p[15] == "1",
                     "grip": int(p[13]) if p[13].lstrip("-").isdigit() else None,
                     "grip_on": p[14] == "1",
+                    # gripper switches (firmware 1.14+): 1 = jaws fully open, 2 = jaws shut on nothing
+                    "grip_sw": int(p[16]) if len(p) > 16 and p[16].isdigit() else None,
                 }
         else:
             if line.startswith("@BOOT"):

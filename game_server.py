@@ -376,6 +376,7 @@ def game_loop():
     engine = ChessGame()
     arm = ArmKinematics(gantry)
     arm.vision_fn = real_vision
+    arm.sim_fn = lambda: twin is not None and twin.mode == "sim"   # the camera's height model is the real robot's
     if twin is not None:
         arm.rotation_fn = twin.rotation
 

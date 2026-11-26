@@ -63,3 +63,20 @@ VISION_PASSES = 4            # measure-and-nudge rounds at most
 VISION_MIN_MM = 0.5          # closer than this counts as on target
 VISION_MAX_MM = 25.0         # a bigger error is not trusted (marker misread): no nudge
 VISION_SETTLE_S = 0.3        # wait after stopping before the camera looks
+
+# Picking pieces (arm_kinematics.py). Heights are mm above the mat and become Z steps through
+# the camera's gripper model (gripper_track.json). Without a model (or in the simulator) the
+# board calibration's zPick / zPlace are used for every piece.
+# PIECE_GRIP_MM: height of the OPEN jaw tips when they close on a piece of that type. Closing
+# swings the tips ~20 mm lower (closed_extra_mm), so a grab is never set lower than
+# GRIP_FLOOR_MM for the closed tips: jaws closing on nothing then still clear the mat.
+PIECE_GRIP_MM = {"p": 22.0, "n": 22.0, "b": 22.0, "r": 22.0, "q": 22.0, "k": 22.0}
+GRIP_FLOOR_MM = 2.0          # closed tips never below this (same as the firmware's zclosed guard)
+PLACE_RAISE_MM = 1.0         # release this much higher than the grab: set the piece down, don't push it
+# Travel height: None = the calibration's zTravel (0 = all the way up, slow but always clear).
+# Set it to the tallest piece's height (mm) to travel just high enough: the held piece's
+# base then clears it by TRAVEL_MARGIN_MM.
+TALLEST_PIECE_MM = None
+TRAVEL_MARGIN_MM = 10.0
+GRIP_SETTLE_S = 0.4          # after closing / opening, before checking the jaw switches or lifting
+GRIP_RETRIES = 1             # extra tries when the jaws close on nothing
