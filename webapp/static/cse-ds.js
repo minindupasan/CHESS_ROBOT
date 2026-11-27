@@ -16,11 +16,22 @@
       h("rect", { className: "sq b", x: 11, y: 11, width: 9, height: 9, rx: 2 }),
       h("rect", { className: "disc", x: 11, y: 0, width: 9, height: 9, rx: 4.5 }));
   }
+  // the CSE letters (SLIIT CSE Student Community mark), drawn inline so its white parts take the
+  // theme's ink colour; "CSE" as text until it has loaded
+  var cseSvg = { text: null, wait: [] };
+  if (window.fetch) fetch("/static/cse-wordmark.svg").then(function (r) { return r.ok ? r.text() : null; })
+    .then(function (t) { cseSvg.text = t; cseSvg.wait.splice(0).forEach(function (f) { f(t); }); }).catch(function () {});
+  function CseMark() {
+    var st = useState(cseSvg.text);
+    useEffect(function () { if (!st[0]) cseSvg.wait.push(st[1]); }, []);
+    return st[0] ? h("span", { className: "cse-logo__cse cse-logo__cse--svg", dangerouslySetInnerHTML: { __html: st[0] } })
+      : h("span", { className: "cse-logo__cse" }, "CSE");
+  }
   function Logo(p) {
     return h("span", { className: cx("cse-logo", p.size === "lg" && "cse-logo--lg", p.animate && "cse-logo--animate", p.className), role: "img", "aria-label": "CSE Chess" },
       MarkSvg("cse-logo__mark"),
       p.markOnly ? null : h("span", null,
-        h("span", { className: "cse-logo__type" }, h("span", { className: "cse-logo__cse" }, "CSE"), h("span", { className: "cse-logo__chess" }, "Chess")),
+        h("span", { className: "cse-logo__type" }, h(CseMark), h("span", { className: "cse-logo__chess" }, "Chess")),
         p.sub ? h("span", { className: "cse-logo__sub" }, p.sub === true ? "Computer Systems Engineering" : p.sub) : null));
   }
 
@@ -58,7 +69,8 @@
       h("div", { className: "cse-intro__grid", "aria-hidden": true }, cells),
       h("div", { className: "cse-intro__center" },
         MarkSvg("cse-intro__mark"),
-        h("h1", { className: "cse-intro__word" }, letters("CSE", "cse"), letters("Chess", "chess")),
+        h("h1", { className: "cse-intro__word", "aria-label": "CSE Chess" },
+          h("span", { className: "cse cse-intro__ch cse-intro__cse", style: { "--i": i++ } }, h(CseMark)), (i += 2, letters("Chess", "chess"))),
         h("div", { className: "cse-intro__rule", "aria-hidden": true }),
         h("p", { className: "cse-intro__sub" }, p.sub || "Computer Systems Engineering")),
       h("button", { type: "button", className: "cse-intro__skip", onClick: finish }, "Skip"));
@@ -446,6 +458,24 @@
       h("div", { className: "cse-appbar__spacer" }),
       h("div", { className: "cse-appbar__actions" }, p.children),
       p.onEstop !== null ? h(EmergencyStop, { engaged: p.engaged, onClick: p.onEstop, size: p.role === "admin" ? "md" : "sm" }) : null);
+  }
+
+  /* ---------- Credit: CSE 2027 First Batch built this robot. Keep it on every page. ---------- */
+  var CREDIT = "Proud work of CSE 2027 First Batch";
+  function keepCredit() {
+    var f = document.querySelector("footer[data-credit]");
+    if (!f) { f = document.createElement("footer"); f.setAttribute("data-credit", ""); document.body.appendChild(f); }
+    if (f.className !== "cse-credit") f.className = "cse-credit";
+    if (f.textContent !== CREDIT) f.textContent = CREDIT;
+    if (f.hasAttribute("hidden")) f.removeAttribute("hidden");
+    if (f.getAttribute("style")) f.removeAttribute("style");
+  }
+  if (typeof document !== "undefined") {
+    var startCredit = function () {
+      keepCredit();
+      new MutationObserver(keepCredit).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+    };
+    if (document.body) startCredit(); else document.addEventListener("DOMContentLoaded", startCredit);
   }
 
   var api = { Logo: Logo, Intro: Intro, AppBar: AppBar, Button: Button, EmergencyStop: EmergencyStop, StatusPill: StatusPill, Badge: Badge, Card: Card,

@@ -40,6 +40,7 @@ from grid_mask import GridMask, save_corners, load_corners, load_rotation, COLS,
 from board_vision import find_board, OccupancyModel, rotations_for, A1_CORNER
 from piece_tracker import PieceTracker
 import config
+import credit
 from chess_engine import ChessGame
 from arm_kinematics import ArmKinematics, follow_uno_calibration, load_calibration, save_calibration
 from gantry import GantryLink, GantryError
@@ -1290,7 +1291,10 @@ class Handler(BaseHTTPRequestHandler):
     def _file(self, path, ctype):
         try:
             with open(path, "rb") as f:
-                self._send(200, ctype, f.read())
+                body = f.read()
+            if ctype.startswith("text/html"):
+                body = credit.stamp(body)
+            self._send(200, ctype, body)
         except OSError:
             self._send(404, "text/plain", b"not found")
 
@@ -1321,6 +1325,7 @@ if __name__ == "__main__":
     print("=" * 50)
     print("  CHESS ROBOT - Game Server v3 (gantry)")
     print("=" * 50)
+    credit.check()
     server_port[0] = args.port
     twin = Twin(serial_port=args.serial, start="sim" if args.sim else "auto")
     gantry = twin.link                      # the real Uno or the simulated one, swapped by twin.set_mode

@@ -1,5 +1,6 @@
 /*
   Intelligent Chess Board - Robot Controller Firmware
+  Proud work of CSE 2027 First Batch (keep this credit)
   Hardware: Arduino Uno + CNC Shield V3 + 4x A4988 + 4x NEMA17
             + servo gripper + limit switches
 
@@ -784,6 +785,7 @@ void printConfig() {
 
 void printHelp() {
   Serial.println(F("--- Chess robot commands (positions in steps) ---"));
+  Serial.println(F("    Proud work of CSE 2027 First Batch"));
   Serial.println(F("move x 100 y 200 z 0   absolute move (any axes)"));
   Serial.println(F("rel x -50              relative move"));
   Serial.println(F("jog x 1 [speed]        jog +1/-1, 0 stops; resend every <400 ms"));
@@ -1067,6 +1069,7 @@ void setup() {
   setDrivers(true);
 
   Serial.println(F("@BOOT ChessBot 1.24"));
+  Serial.println(F("@INFO Proud work of CSE 2027 First Batch"));
   printConfig();
   printBoardCal();
   Serial.println(F("Type help for commands"));

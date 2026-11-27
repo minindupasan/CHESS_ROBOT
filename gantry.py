@@ -569,6 +569,7 @@ class SimGantry:
     def _run(self):
         time.sleep(0.3)
         self.out("@BOOT ChessBot-SIM-PY 1.0")
+        self.out("@INFO Proud work of CSE 2027 First Batch")
         self.print_cfg()
         self.print_cal()
         last = time.time()
