@@ -379,6 +379,13 @@ class ArmKinematics:
         (board calibration, > 0) wins over the camera model: it is the same for every piece
         (the jaws' sponges take up the size difference)."""
         t = self._track()
+        z_by = getattr(config, "PIECE_GRIP_Z", {}) or {}
+        zt = z_by.get((piece or "p").lower())
+        if zt:                                          # taught by hand for this piece type
+            zt = int(zt)
+            if t is not None:
+                zt = min(zt, self._z_at(t, float(getattr(config, "GRIP_FLOOR_MM", 2.0)), closed=True))
+            return zt, zt
         taught = int(self.cal.get("zPick") or 0)
         if taught > 0:
             zp = self.cal.get("zPlace")
@@ -396,6 +403,19 @@ class ArmKinematics:
         zg = int(self.cal.get("zPick") or 0)
         zp = self.cal.get("zPlace")
         return zg, int(zp) if zp is not None else zg
+
+    def park_for_camera(self, settle=0.6):
+        """Out of the camera's way: up to travel height, then the park position (X+ side). The
+        empty-mat picture and every camera test use this same spot."""
+        px, py = (int(v) for v in self.cal["park"])
+        zt = self.travel_z()
+        pos = (self.gantry.status or {}).get("pos") if self.gantry is not None else None
+        if pos and abs(pos[0] - px) <= 20 and abs(pos[1] - py) <= 20 and abs(pos[2] - zt) <= 20:
+            return
+        print(f"  [pieces] parking at {px}, {py} (X+) so the camera sees the board")
+        self._move(z=zt)
+        self._move(x=px, y=py)
+        time.sleep(settle)                           # a picture from after the gantry stopped
 
     def travel_z(self):
         """Z to travel at: high enough that a held piece clears the tallest piece on the board
@@ -509,7 +529,7 @@ class ArmKinematics:
         grab_z = None                                # the Z the last piece was gripped at: it is put down at the same Z
         for i, pt in enumerate(waypoints):
             if pt["gripper"] == "OPEN" and pt["z"] != z_up and grab_z is not None:
-                pt["z"] = grab_z                     # release at the same Z it was picked at
+                pt["z"] = max(0, grab_z - self._place_raise_steps())   # release a little above the Z it was picked at
             new_spot = i == 0 or planned[i] != planned[i - 1]
             if new_spot:                             # first stop over a new spot: start from the slip measured last
                 dx, dy = self._drift_now()
@@ -533,8 +553,11 @@ class ArmKinematics:
             if pt.get("mat"):                         # camera loop: hovering, and again once lowered
                 ox, oy = pt["x"], pt["y"]
                 grab = pt.get("check") == "grab"
+                lower_next = (not lowered and i + 1 < len(waypoints) and planned[i + 1] == planned[i]
+                              and waypoints[i + 1]["z"] != z_up and waypoints[i + 1].get("mat"))
                 nx, ny = self.vision_fix(ox, oy, pt["mat"], pt["z"], pt["desc"], fix_z=grab,
-                                         confirm=int(getattr(config, "GRAB_CONFIRM", 2)) if grab else 1)
+                                         confirm=int(getattr(config, "GRAB_CONFIRM", 2)) if grab else 1,
+                                         coarse=bool(lower_next))
                 if lowered and self.last_fix.get("z") not in (None, pt["z"]):
                     pt["z"] = self.last_fix["z"]       # retries grab at the height the camera found
                 for q in waypoints[i:]:              # the lower / lift above the same square follow the nudge
@@ -547,7 +570,10 @@ class ArmKinematics:
                 raise GantryError(f"the piece fell out of the jaws on the way to {pt.get('where', 'its square')} - "
                                   f"put it on its square by hand and press Done")
             if pt["gripper"] != grip:
-                g.grip(self.close_cmd() if pt["gripper"] == "GRIP" else "open")
+                if pt["gripper"] == "OPEN" and lowered and grip == "GRIP":
+                    self.release_gently(pt)            # setting a piece down: let go, re-centre, light squeeze, let go
+                else:
+                    g.grip(self.close_cmd() if pt["gripper"] == "GRIP" else "open")
                 time.sleep(settle)   # let the jaws settle before checking / lifting
                 grip = pt["gripper"]
                 if pt.get("check") == "grab":
@@ -556,6 +582,14 @@ class ArmKinematics:
         if located and waypoints and waypoints[-1].get("desc") == "Return to park position":
             time.sleep(0.5)                          # the camera's picture from after the gantry stopped
             self._check_emptied(located)
+
+    def _place_raise_steps(self):
+        """config.PLACE_RAISE_MM in Z steps (Z counts down: subtract to go up)."""
+        mm = float(getattr(config, "PLACE_RAISE_MM", 0.0) or 0.0)
+        if mm <= 0:
+            return 0
+        t = self._track()
+        return int(round(mm / float(t["mm_per_step"]))) if t is not None else int(round(mm * 100))
 
     def _settle_z(self, z, what=""):
         """Lowered: waits until the gantry stops, then reads Z back twice (Z_SETTLE_S apart); both
@@ -583,15 +617,13 @@ class ArmKinematics:
         loc = self.piece_fn() if (self.piece_fn and getattr(config, "PIECE_LOCATE", False)) else None
         if loc is None or loc.empty is None:
             return {}
-        picks = [(i, p) for i, p in enumerate(waypoints) if p.get("locate") and p.get("mat")]
+        # one picture before the run: a square an earlier move of the run picks from or puts on looks
+        # different by the time it is reached, so those picks aim at the square's centre instead
+        picks = [(i, p) for i, p in enumerate(waypoints) if p.get("locate") and p.get("mat")
+                 and p.get("where") not in {q.get("where") for q in waypoints[:i]}]
         if not picks:
             return {}
-        ref = (loc.meta or {}).get("gantry")
-        if ref and loc._parked_check():              # park where the empty picture was taken
-            print(f"  [pieces] parking at {ref[:2]} so the camera sees the board")
-            self._move(z=min(z_up, int(ref[2])))
-            self._move(x=int(ref[0]), y=int(ref[1]))
-            self._move(z=int(ref[2]))
+        self.park_for_camera()                       # X+ park, where the empty picture is taken
         res = loc.locate_many([(p["where"], p["mat"], p["locate"]) for _, p in picks], debug=True)
         for i, p in picks:
             r = res.get(p["where"]) or {}
@@ -638,6 +670,94 @@ class ArmKinematics:
         enough), or "close" (the Uno's close angle) when it is None."""
         deg = getattr(config, "GRIP_CLOSE_DEG", None)
         return "close" if deg is None else str(int(deg))
+
+    def release_gently(self, pt=None):
+        """Sets a held piece down centred. Jaws snapping open let the squeezed sponges throw the
+        piece sideways, so, all slowly (config.RELEASE_SLOW_DPS, Uno working memory only):
+          1. open RELEASE_LOOSE_DEG: the sponges let go, the piece stands loose between the jaws
+          2. the camera re-centres the jaws on the target (gantry nudge); a jaw pushes a piece
+             that slid back toward the centre
+          3. close RELEASE_RECLOSE_DEG: both jaws come back onto the piece lightly and push it to
+             their centre - which is now on the target - with far less squeeze than the grip
+        RELEASE_CENTRE_ROUNDS times, each squeeze lighter, then open RELEASE_SLOW_DEG slowly and
+        the rest at the normal speed."""
+        from gantry import GantryError
+        g = self.gantry
+        self._release_shift()                        # the piece still held: slide it before letting go
+        deg = float(getattr(config, "RELEASE_SLOW_DEG", 0) or 0)
+        dps = float(getattr(config, "RELEASE_SLOW_DPS", 25) or 25)
+        rounds = int(getattr(config, "RELEASE_CENTRE_ROUNDS", 0) or 0)
+        loose = float(getattr(config, "RELEASE_LOOSE_DEG", 20) or 0)
+        reclose = float(getattr(config, "RELEASE_RECLOSE_DEG", 8) or 0)
+        try:
+            gl = (getattr(g, "replay", {}) or {}).get("G", "").split()      # "@C G <open> <close> <speed> <zclosed>"
+            g_open, g_speed = int(gl[2]), int(gl[4])
+        except (IndexError, ValueError):
+            g_open, g_speed = 180, 180
+        now = (g.status or {}).get("grip")
+        if (deg <= 0 and rounds <= 0) or now is None or g_speed == 0:
+            g.grip("open")
+            self._release_jerk()
+            return
+        sgn = 1 if g_open > now else -1
+        lo_a, hi_a = min(now, g_open), max(now, g_open)
+        cur = [now]
+
+        def ease(to):
+            to = int(round(min(hi_a, max(lo_a, to))))
+            if to != cur[0]:
+                g.grip(str(to))
+                time.sleep(abs(to - cur[0]) / dps + 0.15)     # the servo eases there
+                cur[0] = to
+
+        try:
+            g.cmd(f"set g speed {int(dps)}")
+            for r in range(max(0, rounds)):
+                ease(cur[0] + sgn * loose)                    # let go: the piece is loose between the jaws
+                if pt is not None and pt.get("mat"):           # jaws back over the target, pushing the piece along
+                    pos = (g.status or {}).get("pos") or [pt["x"], pt["y"], pt["z"]]
+                    self.vision_fix(int(pos[0]), int(pos[1]), pt["mat"], int(pos[2]),
+                                    f"{pt.get('desc', 'release')} (centring {r + 1}/{rounds})")
+                squeeze = reclose * (rounds - r) / rounds      # lighter each round
+                ease(cur[0] - sgn * squeeze)                  # jaws back onto the piece: it goes to their centre
+                time.sleep(0.15)
+            ease(max(cur[0], now + deg) if sgn > 0 else min(cur[0], now - deg))
+        except GantryError as e:
+            print(f"  [grip] centring release not available ({e}): opening normally")
+        finally:
+            try:
+                g.cmd(f"set g speed {g_speed}")
+            except GantryError:
+                pass
+        g.grip("open")
+        self._release_jerk()
+
+    def _release_shift(self):
+        """Before the jaws open on a piece being set down: a move of config.RELEASE_SHIFT_MM along
+        machine Y (RELEASE_SHIFT_DIR -1 = Y-), not back - the jaws open there. 0 mm = off."""
+        mm = float(getattr(config, "RELEASE_SHIFT_MM", 0) or 0)
+        st = self.gantry.status or {}
+        if mm <= 0 or not st.get("pos"):
+            return
+        spm = (self.cal.get("spm") or [50, 50])[1] or 50
+        dy = int(round(int(getattr(config, "RELEASE_SHIFT_DIR", -1)) * mm * float(spm)))
+        print(f"  [grip] before release: Y {dy:+d} steps ({mm:g} mm)")
+        self.gantry.move(y=st["pos"][1] + dy)
+
+    def _release_jerk(self):
+        """After the jaws open on a piece set down: a quick config.RELEASE_JERK_MM move along
+        machine Y (RELEASE_JERK_DIR +1 = Y+) and straight back, so the jaw knocks the piece to the
+        centre. 0 mm = off."""
+        mm = float(getattr(config, "RELEASE_JERK_MM", 0) or 0)
+        st = self.gantry.status or {}
+        if mm <= 0 or not st.get("pos"):
+            return
+        spm = (self.cal.get("spm") or [50, 50])[1] or 50
+        x, y, z = st["pos"]
+        dy = int(round(int(getattr(config, "RELEASE_JERK_DIR", 1)) * mm * float(spm)))
+        print(f"  [grip] release jerk: Y {dy:+d} steps ({mm:g} mm) and back")
+        self.gantry.move(y=y + dy)
+        self.gantry.move(y=y)
 
     def jaws_shut(self):
         """True when the jaws have closed on nothing (the gripper's closed switch), False when
@@ -698,7 +818,7 @@ class ArmKinematics:
         self._drift_now()
         self.gantry.slip = [int(dx), int(dy)]
 
-    def vision_fix(self, x, y, target_mm, z, what="", fix_z=False, z_target=None, confirm=1):
+    def vision_fix(self, x, y, target_mm, z, what="", fix_z=False, z_target=None, confirm=1, coarse=False):
         """Closed loop on the camera: with the gantry stopped at (x, y, z) steps over a point whose
         centre is target_mm on the mat, the camera measures where the jaws really are (gripper
         markers) and the gantry is nudged by the difference until it is within VISION_MIN_MM
@@ -713,6 +833,8 @@ class ArmKinematics:
         if vis is None or not getattr(config, "VISION_CORRECT", False):
             return x, y
         lo, hi = getattr(config, "VISION_MIN_MM", 0.5), getattr(config, "VISION_MAX_MM", 25.0)
+        if coarse:                                  # hovering before a lower: the lowered fix finishes the job
+            lo = max(lo, float(getattr(config, "VISION_HOVER_MIN_MM", 1.5)))
         jx, jy = (0.0, 0.0) if self._tcp_taught() else self._jaw_mm(x, y)
         tx, ty = float(target_mm[0]) + jx, float(target_mm[1]) + jy
         z_goal = z if z_target is None else z_target
@@ -724,7 +846,7 @@ class ArmKinematics:
                 h_goal = vis.model().h_at(z_goal)
             except Exception:
                 fix_z = False
-        passes = max(1, int(getattr(config, "VISION_PASSES", 6))) + max(0, confirm - 1)
+        passes = max(1, int(getattr(config, "VISION_HOVER_PASSES" if coarse else "VISION_PASSES", 6))) + max(0, confirm - 1)
         hits = 0                                    # on-target readings in a row (confirm: how many needed)
         for n in range(passes):
             time.sleep(getattr(config, "VISION_SETTLE_S", 0.3))
@@ -753,6 +875,14 @@ class ArmKinematics:
                 entry["err_h_mm"] = round(dh, 2)
                 if z_lo <= abs(dh) <= z_hi:
                     dz = int(round(dh / vis.model().mps))           # Z counts down: + steps = lower
+                    t = self._track()                               # never below the grip floor (closed tips GRIP_FLOOR_MM up)
+                    lowest = self._z_at(t, float(getattr(config, "GRIP_FLOOR_MM", 2.0)), closed=True) if t is not None else 0
+                    taught = [int(v) for v in (getattr(config, "PIECE_GRIP_Z", {}) or {}).values() if v]
+                    if taught:                                      # and never below the deepest taught grip Z
+                        lowest = min(lowest, max(taught)) if lowest > 0 else max(taught)
+                    if lowest > 0 and z + dz > lowest:
+                        dz = max(0, lowest - z)
+                        entry["z_note"] = f"held at the lowest Z {lowest} (grip floor)"
                 elif abs(dh) > z_hi:
                     entry["z_note"] = f"height off by {dh:.1f} mm: more than VISION_Z_MAX_MM, Z not moved"
             if d < lo and not dz:

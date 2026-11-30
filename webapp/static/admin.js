@@ -376,6 +376,46 @@
         })) : null);
   }
 
+  // Self-test: the robot moves one piece to known offsets on its square and scores the piece finder
+  function SelfTestCard() {
+    var sq = useState('e2'), pc = useState('p'), n = useState('9'), d = useState(null);
+    function load() { return A.api.get('/api/pieces/selftest').then(d[1]).catch(function () {}); }
+    useEffect(function () { load(); var t = setInterval(load, 2000); return function () { clearInterval(t); }; }, []);
+    var st = (d[0] && d[0].status) || {}, sm = (d[0] && d[0].summary) || {}, res = (d[0] && d[0].results) || [];
+    function start() {
+      A.act(A.api.post('/api/pieces/selftest/start', { square: sq[0].trim().toLowerCase(), piece: pc[0], trials: parseInt(n[0], 10) || 9 }), 'Self-test started').then(load);
+    }
+    function stop() { A.act(A.api.post('/api/pieces/selftest/stop', {})).then(load); }
+    function clear() { if (window.confirm('Clear all self-test results?')) A.act(A.api.post('/api/pieces/selftest/clear', {})).then(load); }
+    var PIECES = [{ value: 'p', label: 'Pawn' }, { value: 'n', label: 'Knight' }, { value: 'b', label: 'Bishop' }, { value: 'r', label: 'Rook' }, { value: 'q', label: 'Queen' }, { value: 'k', label: 'King' }];
+    return h(C.Card, { index: '17', eyebrow: 'Pieces', title: 'Piece finder self-test', order: 17,
+      actions: st.running ? h(C.Badge, { tone: 'warn' }, 'Running ' + st.trial + '/' + st.trials) : (res.length ? h(C.Button, { size: 'sm', variant: 'ghost', onClick: clear }, 'Clear') : null) },
+      h('p', { className: 'adm-hint' }, 'No ruler needed. Leave one piece on its square. The robot moves it to known offsets around the centre (the camera checks where it let go), parks, runs the piece finder and scores the error. It puts the piece back on the centre at the end. About a minute per trial. Each trial also saves a labelled photo to piece_dataset/ for training a detector later.'),
+      h('div', { className: 'adm-row' },
+        h(C.Field, { label: 'Square', value: sq[0], onChange: function (e) { sq[1](e.target.value); }, style: { width: 64 } }),
+        h(C.Field, { label: 'Trials', value: n[0], onChange: function (e) { n[1](e.target.value); }, style: { width: 56 } }),
+        st.running ? h(C.Button, { size: 'sm', onClick: stop }, 'Stop') : h(C.Button, { size: 'sm', variant: 'strong', onClick: start }, 'Start')),
+      h('div', { className: 'adm-row', style: { marginTop: 8 } },
+        h(C.SegmentedControl, { label: 'Piece', options: PIECES, value: pc[0], onChange: pc[1] })),
+      st.text && st.text !== 'idle' ? h('p', { className: 'adm-hint', style: { marginTop: 8 } }, st.text) : null,
+      sm.n ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+        h('span', null, 'Scored'), h('span', null, sm.n + (sm.failed ? ' (+' + sm.failed + ' failed)' : '')),
+        h('span', null, 'Average / median'), h('span', null, sm.mean_mm + ' / ' + sm.median_mm + ' mm'),
+        h('span', null, 'Worst'), h('span', null, sm.max_mm + ' mm'),
+        h('span', null, 'Within 2.5 mm'), h('span', null, sm.within_2_5 + ' of ' + sm.n + ' (' + Math.round(100 * sm.within_2_5 / sm.n) + '%)'),
+        Object.keys(sm.by_piece || {}).map(function (k) {
+          var b = sm.by_piece[k];
+          return [h('span', { key: 'p' + k }, 'Piece ' + k), h('span', { key: 'v' + k }, b.n + ' trials, average ' + b.mean_mm + ' mm, worst ' + b.max_mm + ' mm')];
+        })) : null,
+      st.running || res.length ? h('div', { className: 'adm-feed', style: { marginTop: 12 } }, h('img', { src: '/api/pieces/debug.jpg?t=' + (res.length ? res[res.length - 1].t : 0), alt: 'Top-down view: blue = square centre, green = piece found' })) : null,
+      res.length ? h('div', { className: 'adm-kv', style: { marginTop: 12 } },
+        res.slice(-8).reverse().map(function (r, i) {
+          var name = r.square + ' ' + r.piece + ' #' + r.trial + '  at ' + r.truth_board_mm.join(', ');
+          var val = r.fail ? 'failed: ' + r.fail : 'found ' + r.found_board_mm.join(', ') + ' → error ' + r.err_mm + ' mm' + (r.trusted ? '' : ' (not trusted)');
+          return [h('span', { key: 'k' + i }, name), h('span', { key: 'v' + i }, val)];
+        })) : null);
+  }
+
   function LimitsCard() {
     var items = [];
     [0, 1, 2].forEach(function (i) { items.push([AX[i] + ' limit' + (M.limEnd[i] ? ' ' + M.limEnd[i] : ''), M.lim[i]]); });
@@ -863,7 +903,7 @@
     var L = function (k) { return h(LiveCard, Object.assign({ key: k }, c)); };
     if (sec === 'motion') return [L('l'), h(AxesCard, Object.assign({ key: 'a' }, c)), g2('adm-g2b', h(GripperCard, c), h(MotorsCard, c)), h(LimitsCard, { key: 's' })];
     if (sec === 'setup') return [g2('adm-g2b', h(SourceCard, c), h(CalibrationCard, c)), g2('adm-g2b', h(CamCalCard, c), h(GantryCalCard, c)), h(ArucoCard, Object.assign({ key: 'ar' }, c)), h(LimitsCard, { key: 's' })];
-    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(PiecesCard)), g2('adm-g2b', h(ArucoCard, c), h(CamCalCard, c)), g2('adm-g2b', h(GantryCalCard, c), h(CalibrationCard, c))];
+    if (sec === 'vision') return [g2('adm-g2b', h(VisionCard, c), h(PiecesCard)), h(SelfTestCard, { key: 'st' }), g2('adm-g2b', h(ArucoCard, c), h(CamCalCard, c)), g2('adm-g2b', h(GantryCalCard, c), h(CalibrationCard, c))];
     if (sec === 'tests') return [h(TestsCard, Object.assign({ key: 't' }, c)), h(ConsoleCard, { key: 'c' })];
     if (sec === 'game') return [g2('adm-g2b', h(GameCard, c), h(ConsoleCard))];
     return [
@@ -873,14 +913,382 @@
       h('div', { key: 4, className: 'adm-g2b' }, h(CalibrationCard, c), h(VisionCard, c)),
       h('div', { key: 45, className: 'adm-g2b' }, h(GantryCalCard, c), h(ArucoCard, c)),
       h('div', { key: 46, className: 'adm-g2b' }, h(CamCalCard, c), h(PiecesCard)),
+      h(SelfTestCard, { key: 48 }),
       h(TestsCard, Object.assign({ key: 5 }, c)),
       h('div', { key: 6, className: 'adm-g2b' }, h(GameCard, c), h(ConsoleCard))];
   }
+  /* ------------------------------------------------------------ guided calibration (big, simple) */
+  // Each calibration can run on its own, or all of them in a row. Steps that need an empty board
+  // first ask for it; the piece-finder steps ask for one piece on one square.
+  var CAL_STEPS = [
+    { id: 'home', title: 'Home the robot', short: 'Home', icon: '⌂', clear: false,
+      what: 'The robot finds its home switches on every axis.', mins: 1 },
+    { id: 'mat', title: 'Find the mat', short: 'Find the mat', icon: '▦', clear: false,
+      what: 'The camera measures where the mat lies from its markers.', mins: 0.2 },
+    { id: 'cam', title: 'Gripper camera', short: 'Gripper camera', icon: '◎', clear: true,
+      what: 'The gripper visits the squares at several heights while the camera learns exactly where the jaws are. The longest step.', mins: 15 },
+    { id: 'empty', title: 'Empty mat photo', short: 'Empty mat photo', icon: '▢', clear: true,
+      what: 'The robot parks on the X+ side and photographs the empty mat. The piece finder compares against it.', mins: 0.3 },
+    { id: 'pawn', title: 'Piece finder: pawn', short: 'Finder: pawn', icon: '♟', clear: false, square: 'e4', piece: 'p', label: 'pawn',
+      what: 'The robot moves a pawn around e4 by itself and checks the piece finder sees it where it really is.', mins: 5 },
+    { id: 'king', title: 'Piece finder: king', short: 'Finder: king', icon: '♚', clear: false, square: 'd5', piece: 'k', label: 'king',
+      what: 'The same with a tall piece: a king on d5.', mins: 5 },
+  ];
+  var CAL_BY = {}; CAL_STEPS.forEach(function (s) { CAL_BY[s.id] = s; });
+  var FINDER_GOOD_MM = 2.5;
+
+  function wsleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function CalWizard(p) {
+    var screen = useState('menu');            // menu | ask | run | fail | done
+    var cur = useState(null);                 // the step on screen
+    var info = useState({ text: '', sub: '', progress: null });
+    var results = useState({});
+    var ask = useState(null);                 // { title, text, ok }
+    var err = useState('');
+    var run = useRef({ cancel: false, stop: null, answer: null, plan: [], i: 0, cleared: false, res: {} });
+    var gameRef = useRef(p.game); gameRef.current = p.game;
+    A.useMachine();
+
+    useEffect(function () {
+      function key(e) { if (e.key === 'Enter' && run.current.answer) { e.preventDefault(); answer('ok'); } }
+      window.addEventListener('keydown', key);
+      return function () { window.removeEventListener('keydown', key); stopNow(); };
+    }, []);
+
+    function say(text, sub, progress) { info[1]({ text: text, sub: sub || '', progress: progress == null ? null : progress }); }
+    function check() { if (run.current.cancel) throw new Error('cancelled'); if (run.current.skip) throw new Error('skipped'); }
+    function until(pred, ms, what) {
+      var t0 = Date.now();
+      function loop() {
+        check();
+        return Promise.resolve(pred()).then(function (v) {
+          if (v) return v;
+          if (Date.now() - t0 > ms) throw new Error(what + ' took too long');
+          return wsleep(500).then(loop);
+        });
+      }
+      return loop();
+    }
+    function askUser(title, text, ok) {
+      ask[1]({ title: title, text: text, ok: ok || 'OK' });
+      screen[1]('ask');
+      return new Promise(function (resolve, reject) {
+        run.current.answer = function (a) { run.current.answer = null; screen[1]('run'); if (a === 'ok') resolve(); else reject(new Error(a)); };
+      });
+    }
+    function answer(a) { if (run.current.answer) run.current.answer(a); }
+    function stopNow() { var s = run.current.stop; run.current.stop = null; if (s) s(); }
+    function idleRobot() {
+      var g = gameRef.current, busy = g && g.gantry && g.gantry.busy;
+      if (M.state === 'ALARM') throw new Error('the robot is in alarm' + (M.alarm ? ': ' + M.alarm : '') + ' - press Unlock');
+      return M.state === 'IDLE' && !busy;
+    }
+
+    function clearText(list) {
+      return list.length
+        ? 'The camera still sees ' + (list.length === 1 ? 'a piece' : list.length + ' pieces') + ' on: ' + list.join(', ') +
+          '. Take ' + (list.length === 1 ? 'it' : 'them') + ' off the mat, then press OK.'
+        : 'The camera sees nothing now. Press OK to take the photo.';
+    }
+    function waitClear(pieces) {
+      var t = setInterval(function () {
+        A.api.get('/api/pieces/clear').then(function (c) {
+          if (c && c.known && run.current.answer) ask[1]({ title: c.clear ? 'The mat looks empty' : 'Pieces still on the mat', text: clearText(c.squares), ok: 'OK, it\'s clear', warn: !c.clear });
+        }).catch(function () {});
+      }, 1500);
+      var pr = askUser('Pieces still on the mat', clearText(pieces), 'OK, it\'s clear');
+      ask[1]({ title: 'Pieces still on the mat', text: clearText(pieces), ok: 'OK, it\'s clear', warn: true });
+      return pr.then(function (v) { clearInterval(t); return v; }, function (e) { clearInterval(t); throw e; });
+    }
+
+    // ---------- the steps ----------
+    var DO = {
+      home: function () {
+        say('Homing…', 'Every axis drives to its home switch.');
+        var go = M.state === 'ALARM' ? A.send('unlock', true).then(function () { return wsleep(400); }) : Promise.resolve();
+        return go.then(function () { return A.send('home all'); }).then(function (ok) {
+          if (!ok) throw new Error('the robot did not take the home command');
+          run.current.stop = function () { A.send('stop', true); };
+          return wsleep(1500);
+        }).then(function () {
+          return until(function () { return idleRobot() && M.homed.every(Boolean); }, 240000, 'Homing');
+        }).then(function () { return { ok: true, note: 'Homed' }; });
+      },
+      mat: function () {
+        say('Finding the mat…', 'The camera looks for the mat\'s markers.');
+        return A.api.post('/api/vision/board_pose', {}).then(function (r) {
+          if (r && r.ok === false) throw new Error(r.message || 'mat not found');
+          var e = r && (r.reproj_px != null ? r.reproj_px : r.err_px);
+          return { ok: true, note: 'Mat found' + (e != null ? ' (' + Number(e).toFixed(2) + ' px)' : '') };
+        });
+      },
+      cam: function () {
+        say('Gripper camera calibration', 'Starting…', 0);
+        var n = 0, last = '';
+        return A.api.post('/api/vision/calibrate', { mode: 'auto', levels: 4, forget: false, squares: 'all', table: true, tol_mm: 0.3, lift: false })
+          .then(function () {
+            run.current.stop = function () { A.api.post('/api/vision/calibrate/stop', {}).catch(function () {}); };
+            return until(function () {
+              return A.api.get('/api/vision/calibrate?since=' + n).then(function (s) {
+                n = s.n != null ? s.n : n;
+                if (s.lines && s.lines.length) last = s.lines[s.lines.length - 1];
+                var pr = s.progress || [0, 0];
+                say('Gripper camera calibration', last || s.phase, pr[1] ? pr[0] / pr[1] : null);
+                if (s.running) return false;
+                return s;
+              });
+            }, 3 * 3600000, 'The camera calibration');
+          }).then(function (s) {
+            run.current.stop = null;
+            if (s.error || s.phase === 'failed' || s.phase === 'stopped') throw new Error(s.error || last || 'the camera calibration stopped');
+            return { ok: true, note: last || 'Done' };
+          });
+      },
+      empty: function () {
+        say('Empty mat photo', 'Parking on the X+ side and checking the mat is empty…');
+        // the server refuses while the piece detector still sees pieces: show where, wait for the user, try again
+        function attempt() {
+          check();
+          return fetch('/api/pieces/learn_empty', { method: 'POST', body: '{}' }).then(function (r) {
+            return r.json().catch(function () { return {}; }).then(function (j) {
+              if (r.ok) return { ok: true, note: 'Taken at the X+ park, mat checked empty' };
+              if (j.pieces && j.pieces.length) return waitClear(j.pieces).then(function () {
+                say('Empty mat photo', 'Checking the mat again…'); return attempt();
+              });
+              throw new Error(j.message || ('HTTP ' + r.status));
+            });
+          });
+        }
+        return attempt();
+      },
+      finder: function (st) {
+        var t0 = Date.now() / 1000;
+        // the finder compares against the empty-mat photo taken at the X+ park: take it first if it isn't
+        return A.api.get('/api/pieces').then(function (pc) {
+          var g = pc && pc.empty_meta && pc.empty_meta.gantry;
+          if (pc && pc.empty && g && g[0] > 17000) return null;
+          return askUser('Clear the board first',
+            'The piece finder needs a new photo of the empty mat, taken with the robot parked on the X+ side. Take every piece off the board and out of the capture boxes, then press OK.', 'The board is empty')
+            .then(function () { return DO.empty(); });
+        }).then(function () { return askUser('Put a ' + st.label + ' on ' + st.square.toUpperCase(),
+          'Place one ' + st.label + ' on ' + st.square.toUpperCase() + ', roughly in the middle of the square. Keep the rest of the board as it is, then press OK.', 'OK, it\'s there'); })
+          .then(function () {
+            say('Testing the piece finder', 'The robot moves the ' + st.label + ' around ' + st.square.toUpperCase() + ' by itself.', 0);
+            return A.api.post('/api/pieces/selftest/start', { square: st.square, piece: st.piece, trials: 5 });
+          }).then(function () {
+            run.current.stop = function () { A.api.post('/api/pieces/selftest/stop', {}).catch(function () {}); };
+            return until(function () {
+              return A.api.get('/api/pieces/selftest').then(function (d) {
+                var s = d.status || {};
+                say('Testing the piece finder', s.text || '', s.trials ? Math.max(0, (s.trial - 1)) / s.trials : null);
+                return s.running ? false : d;
+              });
+            }, 3600000, 'The piece finder test');
+          }).then(function (d) {
+            run.current.stop = null;
+            var rs = (d.results || []).filter(function (r) { return r.t >= t0 && r.square === st.square; });
+            var errs = rs.filter(function (r) { return r.err_mm != null; }).map(function (r) { return r.err_mm; });
+            if (!errs.length) {
+              var f = rs.filter(function (r) { return r.fail; })[0];
+              throw new Error(f ? 'The piece finder could not find the ' + st.label + ': ' + f.fail : ((d.status && d.status.text) || 'no trial was scored'));
+            }
+            var txt = (d.status && d.status.text) || '';
+            if (/^stopped/.test(txt)) throw new Error('The test stopped after ' + errs.length + ' of ' + ((d.status && d.status.trials) || '?') + ' trials - ' + txt.replace(/^stopped:\s*/, ''));
+            var mean = errs.reduce(function (a, b) { return a + b; }, 0) / errs.length, worst = Math.max.apply(null, errs);
+            return { ok: mean <= FINDER_GOOD_MM, warn: mean > FINDER_GOOD_MM,
+              note: 'Average error ' + mean.toFixed(1) + ' mm, worst ' + worst.toFixed(1) + ' mm (' + errs.length + ' trials)' +
+                (mean > FINDER_GOOD_MM ? ' - more than ' + FINDER_GOOD_MM + ' mm: try the empty-mat photo again' : '') };
+          });
+      },
+    };
+    function doStep(st) { return st.square ? DO.finder(st) : DO[st.id](st); }
+
+    function start(ids) {
+      // every calibration run takes a fresh empty-mat photo (the user clears the board first):
+      // before the piece-finder steps (they need it), otherwise at the end
+      if (ids.indexOf('empty') < 0) {
+        ids = ids.slice();
+        var fi = ids.findIndex(function (id) { return CAL_BY[id].square; });
+        if (fi < 0) ids.push('empty'); else ids.splice(fi, 0, 'empty');
+      }
+      var r = run.current;
+      r.cancel = false; r.skip = false; r.plan = ids.map(function (id) { return CAL_BY[id]; }); r.i = 0; r.cleared = false; r.res = {};
+      results[1]({});
+      next();
+    }
+    function next() {
+      var r = run.current;
+      if (r.cancel) return;
+      if (r.i >= r.plan.length) { screen[1]('done'); return; }
+      var st = r.plan[r.i];
+      r.skip = false;
+      cur[1](st);
+      screen[1]('run');
+      var pre = Promise.resolve();
+      if (st.clear && !r.cleared) {
+        pre = askUser('Clear the board',
+          'Take every piece off the board and out of the capture boxes. Nothing may stand on the mat for the next step.', 'The board is empty')
+          .then(function () { r.cleared = true; });
+      }
+      if ((st.square) && r.cleared) r.cleared = false;      // a piece goes back on the board
+      // any step that moves the robot homes it first when it isn't homed (the home step itself excepted)
+      if (st.id !== 'home' && st.id !== 'mat' && !r.res.home) {
+        pre = pre.then(function () {
+          check();
+          if (M.state !== 'ALARM' && M.homed.every(Boolean)) return null;
+          return DO.home().then(function () { say(st.title, 'Homed - carrying on'); });
+        });
+      }
+      pre.then(function () { check(); return doStep(st); }).then(function (res) {
+        r.res[st.id] = res; results[1](Object.assign({}, r.res));
+        r.i++; next();
+      }).catch(function (e) {
+        stopNow();
+        if (r.cancel || e.message === 'cancelled') return;
+        if (e.message === 'skipped' || e.message === 'skip') {
+          r.res[st.id] = { skipped: true, note: 'Skipped' }; results[1](Object.assign({}, r.res));
+          r.i++; next(); return;
+        }
+        err[1](e.message || String(e));
+        screen[1]('fail');
+      });
+    }
+    function skip() {
+      if (run.current.answer) { answer('skip'); return; }
+      run.current.skip = true; stopNow();
+      if (screen[0] === 'fail') { var r = run.current; r.res[cur[0].id] = { failed: true, note: err[0] }; results[1](Object.assign({}, r.res)); r.i++; next(); }
+    }
+    function retry() { next(); }
+    function close() {
+      run.current.cancel = true;
+      if (run.current.answer) answer('cancelled');
+      stopNow();
+      p.onClose();
+    }
+
+    // ---------- screens ----------
+    var plan = run.current.plan, idx = run.current.i;
+    var head = h('div', { className: 'calw__top' },
+      h('span', { className: 'calw__brand' }, 'Calibrate'),
+      screen[0] !== 'menu' && plan.length > 1 ? h('div', { className: 'calw__dots' }, plan.map(function (s, i) {
+        var res = results[0][s.id];
+        return h('span', { key: s.id, title: s.title, className: A.cx('calw__dot', i === idx && screen[0] !== 'done' && 'is-on',
+          res && (res.skipped ? 'is-skip' : res.failed ? 'is-fail' : res.warn ? 'is-warn' : 'is-ok')) }, s.icon);
+      })) : null,
+      h('span', { className: 'adm__sp' }),
+      h(C.Button, { size: 'lg', variant: 'ghost', onClick: close }, screen[0] === 'done' || screen[0] === 'menu' ? 'Close' : 'Cancel'));
+
+    var body;
+    if (screen[0] === 'menu') {
+      var total = CAL_STEPS.reduce(function (a, s) { return a + s.mins; }, 0);
+      body = h('div', { className: 'calw__menu' },
+        h('h1', { className: 'calw__big' }, 'What do you want to calibrate?'),
+        h('button', { type: 'button', className: 'calw__all', onClick: function () { start(CAL_STEPS.map(function (s) { return s.id; })); } },
+          h('span', { className: 'calw__all-t' }, 'Calibrate everything'),
+          h('span', { className: 'calw__all-s' }, 'All ' + CAL_STEPS.length + ' steps in a row, about ' + Math.round(total) + ' minutes. It tells you when to move pieces.')),
+        h('p', { className: 'calw__or' }, 'or just one - each also takes a new empty-mat photo'),
+        h('div', { className: 'calw__grid' }, CAL_STEPS.map(function (s) {
+          return h('button', { key: s.id, type: 'button', className: 'calw__tile', onClick: function () { start([s.id]); } },
+            h('span', { className: 'calw__tile-i' }, s.icon),
+            h('span', { className: 'calw__tile-t' }, s.title),
+            h('span', { className: 'calw__tile-s' }, s.what),
+            h('span', { className: 'calw__tile-m' }, s.mins < 1 ? 'under a minute' : '~' + s.mins + ' min'));
+        })),
+        p.game && p.game.mode !== 'real' ? h('p', { className: 'calw__warn' }, 'The simulator is on: the camera steps need the real robot.') : null);
+    } else if (screen[0] === 'ask') {
+      var a = ask[0] || {};
+      body = h('div', { className: 'calw__center' },
+        h('div', { className: 'calw__step' }, cur[0] ? 'Step ' + (idx + 1) + ' of ' + plan.length + ' · ' + cur[0].title : ''),
+        h('h1', { className: A.cx('calw__big', a.warn && 'calw__big--warn') }, a.warn ? '⚠ ' + a.title : a.title),
+        h('p', { className: 'calw__text' }, a.text),
+        h('div', { className: 'calw__btns' },
+          h(C.Button, { size: 'lg', variant: 'strong', className: 'calw__ok', onClick: function () { answer('ok'); } }, a.ok),
+          h(C.Button, { size: 'lg', variant: 'ghost', onClick: skip }, 'Skip this step')));
+    } else if (screen[0] === 'run') {
+      var inf = info[0], st = cur[0] || {};
+      body = h('div', { className: 'calw__center' },
+        h('div', { className: 'calw__step' }, 'Step ' + (idx + 1) + ' of ' + plan.length),
+        h('div', { className: 'calw__spin' }, h('span', { className: 'app-spinner' })),
+        h('h1', { className: 'calw__big' }, inf.text || st.title),
+        h('p', { className: 'calw__text' }, st.what),
+        inf.progress != null ? h('div', { className: 'calw__bar' }, h('span', { style: { width: Math.round(100 * Math.min(1, inf.progress)) + '%' } })) : null,
+        inf.sub ? h('p', { className: 'calw__now' }, inf.sub) : null,
+        h('p', { className: 'calw__hint' }, 'Keep hands clear of the robot. It carries on to the next step by itself.'),
+        h('div', { className: 'calw__btns' },
+          h(C.Button, { size: 'lg', variant: 'ghost', onClick: skip }, 'Skip this step'),
+          h(C.Button, { size: 'lg', variant: 'danger', onClick: A.estop }, 'E-STOP')));
+    } else if (screen[0] === 'fail') {
+      body = h('div', { className: 'calw__center' },
+        h('div', { className: 'calw__step' }, 'Step ' + (idx + 1) + ' of ' + plan.length + ' · ' + (cur[0] || {}).title),
+        h('h1', { className: 'calw__big calw__big--bad' }, 'That step didn\'t work'),
+        h('p', { className: 'calw__text' }, err[0]),
+        h('div', { className: 'calw__btns' },
+          h(C.Button, { size: 'lg', variant: 'strong', className: 'calw__ok', onClick: retry }, 'Try again'),
+          h(C.Button, { size: 'lg', variant: 'secondary', onClick: skip }, idx + 1 < plan.length ? 'Skip, go on' : 'Skip'),
+          h(C.Button, { size: 'lg', variant: 'ghost', onClick: close }, 'Stop')));
+    } else {
+      var rs = results[0], bad = plan.some(function (s) { var x = rs[s.id]; return !x || x.failed || x.warn; });
+      body = h('div', { className: 'calw__center' },
+        h('h1', { className: A.cx('calw__big', bad ? 'calw__big--warn' : 'calw__big--good') }, bad ? 'Finished - check the list' : 'All calibrated'),
+        h('ul', { className: 'calw__list' }, plan.map(function (s) {
+          var x = rs[s.id] || { failed: true, note: 'not run' };
+          return h('li', { key: s.id, className: x.skipped ? 'is-skip' : x.failed ? 'is-fail' : x.warn ? 'is-warn' : 'is-ok' },
+            h('span', { className: 'calw__li-i' }, x.skipped ? '–' : x.failed ? '✕' : x.warn ? '!' : '✓'),
+            h('span', { className: 'calw__li-t' }, s.title), h('span', { className: 'calw__li-n' }, x.note || ''));
+        })),
+        plan.some(function (s) { return s.square; }) ? h('p', { className: 'calw__text' }, 'Put the pieces back on their starting squares before you play.') : null,
+        h('div', { className: 'calw__btns' },
+          h(C.Button, { size: 'lg', variant: 'strong', className: 'calw__ok', onClick: close }, 'Done'),
+          h(C.Button, { size: 'lg', variant: 'ghost', onClick: function () { screen[1]('menu'); } }, 'Calibrate something else')));
+    }
+    return h('div', { className: 'calw', role: 'dialog', 'aria-modal': true, 'aria-label': 'Calibrate' }, head, body);
+  }
+
+  // The simple home: big status and the few things most people need
+  function SimpleHome(p) {
+    var game = p.game, state = p.state;
+    var pcs = useState(null);
+    useEffect(function () {
+      function load() { A.api.get('/api/pieces').then(pcs[1]).catch(function () {}); }
+      load(); var t = setInterval(load, 8000); return function () { clearInterval(t); };
+    }, []);
+    var homed = M.homed.every(Boolean);
+    var busy = game && game.gantry && game.gantry.busy;
+    var BIG = { IDLE: ['good', homed ? 'Ready' : 'Not homed'], RUN: ['accent', 'Moving'], HOME: ['accent', 'Homing'], ALARM: ['crit', 'Alarm'], OFFLINE: ['neutral', 'Offline'] };
+    var b = BIG[state] || BIG.OFFLINE;
+    if (state === 'IDLE' && !homed) b = ['warn', 'Not homed'];
+    var sub = busy ? String(busy) : state === 'ALARM' ? (M.alarm || 'Motion is locked. Check the machine, then press Unlock.')
+      : state === 'OFFLINE' ? 'No contact with the robot.' : !homed ? 'Press Home before anything else.' : 'The robot is idle.';
+    var em = pcs[0] && pcs[0].empty_meta, emOk = em && em.gantry && em.gantry[0] > 17000;
+    return h('div', { className: 'simple' },
+      h('div', { className: 'simple__status simple__status--' + b[0] },
+        h('span', { className: 'simple__dot' }),
+        h('div', null,
+          h('div', { className: 'simple__state' }, b[1]),
+          h('div', { className: 'simple__sub' }, sub)),
+        h('span', { className: 'adm__sp' }),
+        h(C.Badge, { tone: game && game.mode === 'real' ? 'crit' : 'accent' }, game && game.mode === 'real' ? 'REAL ROBOT' : 'SIMULATOR')),
+      h('button', { type: 'button', className: 'simple__cal', onClick: p.onCalibrate },
+        h('span', { className: 'simple__cal-t' }, 'Calibrate'),
+        h('span', { className: 'simple__cal-s' }, 'Everything in one go, or just one part. Big step-by-step instructions.')),
+      h('div', { className: 'simple__row' },
+        state === 'ALARM'
+          ? h('button', { type: 'button', className: 'simple__btn simple__btn--warn', onClick: function () { A.send('unlock'); } }, 'Unlock')
+          : h('button', { type: 'button', className: 'simple__btn', onClick: function () { A.send('home all'); } }, 'Home'),
+        h('button', { type: 'button', className: 'simple__btn', onClick: function () { A.act(A.api.post('/api/goto', { cell: 'park' }), 'Parking (X+ side)'); } }, 'Park'),
+        h('a', { href: '/', className: 'simple__btn simple__btn--play' }, 'Play chess')),
+      pcs[0] && !emOk ? h('p', { className: 'simple__note' }, pcs[0].empty ? 'The empty-mat photo was taken with the robot on the X− side. Calibrate → Empty mat photo takes it again at the X+ park.' : 'The piece finder has no empty-mat photo yet. Calibrate → Empty mat photo.') : null);
+  }
+
   function Admin() {
     var g = A.useGame(), game = g.game;
     A.useMachine();
     var calSt = useCal(), cal = calSt[0];
     var sec = useState('all');
+    var adv = useState(function () { try { return localStorage.getItem('adm.advanced') === '1'; } catch (e) { return false; } });
+    var wiz = useState(false);
+    function setAdv(v) { adv[1](v); try { localStorage.setItem('adm.advanced', v ? '1' : '0'); } catch (e) {} }
     var busy = game && game.gantry && game.gantry.busy;
     jog.busy = !!busy;
     useEffect(function () { if (busy) stopAllJogs(); }, [!!busy]);
@@ -898,15 +1306,17 @@
         h('a', { href: '/', className: 'app-link' }, h(C.Button, { size: 'sm', variant: 'ghost', tabIndex: -1 }, 'Player view'))),
       !g.online && game ? h('div', { className: 'app-offline' }, 'Lost the robot server - reconnecting…') : null,
       h('main', { className: 'adm' },
-        h('div', { className: 'adm__title' },
-          h('h1', null, 'Robot ', h('em', null, 'control')),
-          h(C.Badge, { tone: game && game.mode === 'real' ? 'crit' : 'accent' }, game && game.mode === 'real' ? 'REAL ROBOT' : 'SIMULATOR'),
+        h(SimpleHome, { game: game, state: state, onCalibrate: function () { wiz[1](true); } }),
+        h('button', { type: 'button', className: A.cx('adm-adv', adv[0] && 'is-open'), 'aria-expanded': adv[0], onClick: function () { setAdv(!adv[0]); } },
+          h('span', null, 'Advanced'), h('span', { className: 'adm-adv__chev', 'aria-hidden': true }, '▾')),
+        adv[0] ? h('div', { className: 'adm__title' },
+          h('h2', null, 'Advanced ', h('em', null, 'controls')),
           h('span', { className: 'adm__sp' }),
-          h(C.Button, { size: 'sm', variant: 'strong', onClick: function () { sec[1]('setup'); setTimeout(function () { var el = document.querySelector('.adm-calcard'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); } }, 'Calibrate'),
-          h(C.SegmentedControl, { label: 'Sections', options: SECTIONS, value: sec[0], onChange: sec[1] })),
-        state === 'ALARM' ? h(C.Banner, { tone: 'alarm', title: 'Alarm' + (M.alarm ? ': ' + M.alarm : ''), action: h(C.Button, { size: 'sm', variant: 'strong', onClick: function () { A.send('unlock'); } }, 'Unlock') }, 'Motion is locked. Check the machine, then unlock and home.') : null,
-        busy ? h('div', { className: 'adm-busy' }, h(C.Banner, { tone: 'task', title: 'The game is using the robot', action: h(C.Button, { size: 'sm', variant: 'danger', onClick: A.estop }, 'E-STOP') }, String(busy) + ' - manual commands wait until it finishes.')) : null,
-        layout(sec[0], common)),
+          h(C.SegmentedControl, { label: 'Sections', options: SECTIONS, value: sec[0], onChange: sec[1] })) : null,
+        adv[0] && state === 'ALARM' ? h(C.Banner, { tone: 'alarm', title: 'Alarm' + (M.alarm ? ': ' + M.alarm : ''), action: h(C.Button, { size: 'sm', variant: 'strong', onClick: function () { A.send('unlock'); } }, 'Unlock') }, 'Motion is locked. Check the machine, then unlock and home.') : null,
+        adv[0] && busy ? h('div', { className: 'adm-busy' }, h(C.Banner, { tone: 'task', title: 'The game is using the robot', action: h(C.Button, { size: 'sm', variant: 'danger', onClick: A.estop }, 'E-STOP') }, String(busy) + ' - manual commands wait until it finishes.')) : null,
+        adv[0] ? layout(sec[0], common) : null),
+      wiz[0] ? h(CalWizard, { game: game, onClose: function () { wiz[1](false); calSt[2](); } }) : null,
       h(A.Toaster));
   }
 

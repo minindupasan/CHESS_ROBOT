@@ -56,26 +56,13 @@ EMPTY_MAX_MM2 = 90.0           # at most this much piece-like area on a square t
 PARKED_TOL_STEPS = 400         # the gantry within this of where it was for the empty picture
 LINE_OPEN_PX = 9               # difference strips thinner than this (px; 2 px/mm) are edges, not pieces
 ALIGN_MAX_PX = 24              # the picture is shifted onto the empty one by up to this much
-PROBE_COVER_MM = 11.0          # probe(): the base area looked at (radius round the square's centre)
-PROBE_REACH_MM = 26.0          # ... and how far round it the piece's own pixels are taken
-PROBE_MIN_COVER = 0.12         # share of the base area that must differ from the empty mat (empty squares read ~0)
-PROBE_MAX_SHIFT_MM = 22.0      # a base further off its square than this is clipped (it is another piece)
 SHADOW_RATIO = (0.35, 0.97)    # lightness now / empty in this range, with ...
+FOOT_SEARCH_MM = 16.0          # base fit: candidate centres this far round the square's centre ...
+FOOT_STEP_MM = 0.5             # ... on this grid
+FOOT_H_MM = 2.0                # height of the foot's outer edge above the mat
+FOOT_R_SPAN_MM = 3.0           # foot radius tried within this of PIECE_BASE_MM / 2
+FOOT_MIN_SCORE = 6.0           # a weaker best fit is not trusted (the blob estimate is used)
 SHADOW_CHROMA = 9.0            # ... less colour change than this (Lab a, b) = shadow, not piece
-LIVE_MIN_MM2 = 300.0           # scan(): smaller blobs are not pieces (a pawn seen from above is ~600)
-# live scan of the whole mat (scan): blobs bigger than this are the machine, not a piece
-LIVE_MAX_MM2 = 6000.0
-LIVE_MAX_EXTENT_MM = 160.0
-LIVE_MACHINE_H_MM = 260.0      # gripper / carriage parts up to this high smear out from under them
-LIVE_AVOID_MM = 45.0           # blobs this close to that smear line are the machine
-LIVE_WHITE_L = 128.0           # Lab lightness (0..255) above which a piece counts as white
-
-
-def _seg_dist(px, py, ax, ay, bx, by):
-    dx, dy = bx - ax, by - ay
-    L2 = dx * dx + dy * dy
-    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-    return math.hypot(px - ax - t * dx, py - ay - t * dy)
 
 
 def _base_radius(piece):
@@ -115,11 +102,28 @@ class PieceLocator:
             raise RuntimeError("could not work out the mat's pose from the grid")
         return rv.ravel(), tv.ravel()
 
+    def _current_pose(self):
+        """The mat's pose now: gripper_vision.json "board_pose", measured again from the grid
+        whenever the camera has been knocked (vision_correct / gripper_tracker). The empty picture
+        is a top-down view, so it stays good after the camera moves; only today's pictures must be
+        warped with today's pose. None = use the pose stored with the empty picture."""
+        path = os.path.join(HERE, "gripper_vision.json")
+        try:
+            mt = os.path.getmtime(path)
+            if getattr(self, "_cur_pose_mt", None) != mt:
+                with open(path) as f:
+                    bp = json.load(f).get("board_pose")
+                self._cur_pose = {"rv": bp["rv"], "tv": bp["tv"]} if bp and bp.get("rv") and bp.get("tv") else None
+                self._cur_pose_mt = mt
+            return self._cur_pose
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
     def _geometry(self):
         """(K, D, size, rv, tv, nadir_xy, camera height) from the camera calibration and the mat
         pose stored with the empty picture."""
         K, D, size = self._intrinsics()
-        bp = self.meta.get("pose")
+        bp = self._current_pose() or self.meta.get("pose")
         if not bp:
             raise RuntimeError("no mat pose yet: Learn empty (it measures the mat's pose from the grid)")
         rv, tv = np.float64(bp["rv"]).reshape(3), np.float64(bp["tv"]).reshape(3)
@@ -184,7 +188,8 @@ class PieceLocator:
         dz = abs(pos[2] - ref[2])
         if d > PARKED_TOL_STEPS or dz > 4 * PARKED_TOL_STEPS:
             return (f"the gantry is not parked where it was for the empty picture "
-                    f"(at {pos}, empty picture at {ref}): its parts would look like pieces")
+                    f"(at {pos}, empty picture at {ref}): its parts would look like pieces - "
+                    f"take the empty-mat picture again (it is taken at the X+ park)")
         return None
 
     # ---------- empty mat ----------
@@ -340,10 +345,12 @@ class PieceLocator:
             if why:
                 return self._keep({"error": why})
             try:
-                top = self.align(self.warp(frame if frame is not None else self._frames()))
+                raw = frame if frame is not None else self._frames()
+                top = self.align(self.warp(raw))
             except RuntimeError as e:
                 return self._keep({"error": str(e)})
             r = self._analyse(top, float(square_mm[0]), float(square_mm[1]), piece)
+            self._refine(raw, r, square_mm, piece)
             if debug:
                 self._debug(top, square_mm, r)
             r.pop("_blob", None)
@@ -359,12 +366,14 @@ class PieceLocator:
             if why:
                 return {n: {"error": why} for n, _, _ in targets}
             try:
-                top = self.align(self.warp(self._frames()))
+                raw = self._frames()
+                top = self.align(self.warp(raw))
             except RuntimeError as e:
                 return {n: {"error": str(e)} for n, _, _ in targets}
             out = {}
             for name, sq, piece in targets:
                 r = self._analyse(top, float(sq[0]), float(sq[1]), piece)
+                self._refine(raw, r, sq, piece)
                 r.pop("_blob", None)
                 r.update(square_mm=[round(float(sq[0]), 1), round(float(sq[1]), 1)], piece=piece)
                 out[name] = r
@@ -372,6 +381,108 @@ class PieceLocator:
                 self._debug(top, targets[0][1], None, many=out)
             self.last = {"many": out, "t": time.time()}
             return out
+
+    # ---------- the foot fit (raw picture) ----------
+    def _refine(self, raw, r, square_mm, piece):
+        """Replaces the blob's base estimate with the foot fit when that is confident."""
+        if r.get("error"):
+            return
+        try:
+            fb = self.fit_foot(raw, square_mm, piece)
+        except Exception as e:                       # never lose the blob estimate over this
+            r["foot"] = {"error": f"{type(e).__name__}: {e}"}
+            return
+        r["foot"] = fb
+        if fb["score"] < FOOT_MIN_SCORE:
+            return
+        if r.get("mat"):
+            r["blob_mat"] = r["mat"]
+        sx, sy = float(square_mm[0]), float(square_mm[1])
+        ex, ey = fb["mat"][0] - sx, fb["mat"][1] - sy
+        d = math.hypot(ex, ey)
+        r.update(found=True, mat=fb["mat"], shift_mm=[round(ex, 2), round(ey, 2)], dist_mm=round(d, 2),
+                 base_radius_mm=fb["radius_mm"], method="foot fit")
+        r["trusted"] = max(abs(ex), abs(ey)) < FOOT_SEARCH_MM - 0.25   # at the edge of the search: probably not this piece
+        if not r["trusted"]:
+            r["why"] = f"the foot fit ended at the edge of its search ({d:.1f} mm off)"
+        else:
+            r.pop("why", None)
+
+    def _empty_raw(self, K, D, R, tv, x0, y0, w, h):
+        """The empty-mat photo as the camera sees it, for raw pixels [y0:y0+h, x0:x0+w] (flat mat)."""
+        u, v = np.meshgrid(np.arange(x0, x0 + w, dtype=np.float64), np.arange(y0, y0 + h, dtype=np.float64))
+        n = cv2.undistortPoints(np.stack([u.ravel(), v.ravel()], 1).reshape(-1, 1, 2), K, D).reshape(-1, 2)
+        d = (R.T @ np.c_[n, np.ones(len(n))].T).T
+        c = -R.T @ tv
+        s_ = -c[2] / d[:, 2]
+        mx = ((c[0] + s_ * d[:, 0] + MARGIN_MM) * PX_PER_MM).reshape(h, w).astype(np.float32)
+        my = ((c[1] + s_ * d[:, 1] + MARGIN_MM) * PX_PER_MM).reshape(h, w).astype(np.float32)
+        return cv2.remap(self.empty, mx, my, cv2.INTER_LINEAR)
+
+    def fit_foot(self, raw, square_mm, piece=None):
+        """Where the foot (the round base) of the piece on this square really is, in the RAW picture.
+        The camera sees the pieces from the side, so the body leans over one side of the foot; the
+        other side of the foot's edge is in view. For every candidate centre and foot size, the
+        foot's circle is projected into the picture and scored on that visible side: the empty mat
+        just outside it (matches the empty-mat photo), the piece just inside (differs from it), and
+        the edge between. {"mat": [x, y], "radius_mm", "score"}."""
+        K, D, size, rv, tv, _, _ = self._geometry()
+        R, _ = cv2.Rodrigues(rv)
+
+        def proj(pts):
+            p = np.float64(pts).reshape(-1, 3).copy()
+            p[:, 2] = -p[:, 2]                                  # height above the mat is -z
+            img, _ = cv2.projectPoints(p, rv, tv, K, D)
+            return img.reshape(-1, 2)
+
+        sx, sy = float(square_mm[0]), float(square_mm[1])
+        c0 = proj([(sx, sy, 0)])[0]
+        W = int(2 * (FOOT_SEARCH_MM + 0.5 * max((getattr(config, "PIECE_BASE_MM", {}) or {"p": 30}).values()) + 8) * 2.2)
+        x0 = int(np.clip(c0[0] - W // 2, 0, raw.shape[1] - W))
+        y0 = int(np.clip(c0[1] - W // 2, 0, raw.shape[0] - W))
+        cur = raw[y0:y0 + W, x0:x0 + W]
+        emp = self._empty_raw(K, D, R, tv, x0, y0, W, W)
+        lc = cv2.cvtColor(cv2.GaussianBlur(cur, (0, 0), 1.0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        le = cv2.cvtColor(cv2.GaussianBlur(emp, (0, 0), 1.0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        le[..., 0] += np.median(lc[..., 0] - le[..., 0])     # the two photos' brightness may differ
+        dL, da, db = (lc - le).transpose(2, 0, 1)
+        Dm = np.sqrt(0.35 * dL ** 2 + 3.0 * (da ** 2 + db ** 2))   # differs from the empty mat (shadows: mostly L)
+        gx = cv2.Sobel(lc[..., 0], cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(lc[..., 0], cv2.CV_32F, 0, 1, ksize=3)
+        up = proj([(sx, sy, 0), (sx, sy, 40)])
+        lean = up[1] - up[0]
+        lean /= np.linalg.norm(lean) + 1e-9
+        A = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+        offs = np.arange(-FOOT_SEARCH_MM, FOOT_SEARCH_MM + 1e-6, FOOT_STEP_MM)
+        X, Y = np.meshgrid(offs, offs, indexing="ij")
+        cand = np.stack([X.ravel(), Y.ravel()], 1) + [sx, sy]
+        C = proj(np.c_[cand, np.full(len(cand), FOOT_H_MM)])[:, None, :]
+
+        def samp(img, px):
+            u = np.clip(np.rint(px[..., 0] - x0), 0, W - 1).astype(int)
+            v = np.clip(np.rint(px[..., 1] - y0), 0, W - 1).astype(int)
+            return img[v, u]
+
+        def ring(rr):
+            P = np.stack([cand[:, None, 0] + rr * np.cos(A)[None], cand[:, None, 1] + rr * np.sin(A)[None]], -1)
+            return proj(np.c_[P.reshape(-1, 2), np.full(P.size // 2, FOOT_H_MM)]).reshape(len(cand), len(A), 2)
+
+        r0 = _base_radius(piece)
+        best = None
+        for r in np.arange(r0 - FOOT_R_SPAN_MM, r0 + FOOT_R_SPAN_MM + 1e-6, 0.5):
+            pr, pin, pout = ring(r), ring(r - 3.0), ring(r + 3.0)
+            nrm = pr - C
+            nrm /= np.linalg.norm(nrm, axis=2, keepdims=True) + 1e-9
+            vis = ((nrm @ lean) < 0.25).astype(np.float32)   # the side of the foot the body does not cover
+            dout = samp(Dm, pout)
+            contrast = samp(Dm, pin) - dout
+            edge = np.abs(samp(gx, pr) * nrm[..., 0] + samp(gy, pr) * nrm[..., 1])
+            sc = ((contrast + 0.15 * edge - 0.5 * dout) * vis).sum(1) / np.maximum(vis.sum(1), 1)
+            i = int(sc.argmax())
+            if best is None or sc[i] > best[2]:
+                best = (cand[i], float(r), float(sc[i]))
+        return {"mat": [round(float(best[0][0]), 2), round(float(best[0][1]), 2)],
+                "radius_mm": round(best[1], 1), "score": round(best[2], 1)}
 
     def is_empty(self, square_mm, frame=None):
         """True when nothing piece-like covers the square (only its own base area is looked at)."""
@@ -415,106 +526,6 @@ class PieceLocator:
         return r
 
     # ---------- one square of the last scan ----------
-    def probe(self, cx, cy, piece=None, min_cover=None):
-        """Is there a piece standing on the square centred at (cx, cy) mm in the last scan()? Looks
-        at the square's own base area only, so pieces whose leaning tops merge into one blob
-        are still told apart. {"present", "cover", "mat", "color"}."""
-        live = getattr(self, "_live", None)
-        if live is None:
-            return {"present": False, "cover": 0.0}
-        m, lab_img = live
-        h, w = m.shape
-        u, v = self.mm_to_px(cx, cy)
-        R = PROBE_REACH_MM * PX_PER_MM
-        x0, y0, x1, y1 = max(0, int(u - R)), max(0, int(v - R)), min(w, int(u + R) + 1), min(h, int(v + R) + 1)
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        X, Y = xx / PX_PER_MM - MARGIN_MM, yy / PX_PER_MM - MARGIN_MM
-        d = np.hypot(X - cx, Y - cy)
-        sub = m[y0:y1, x0:x1]
-        core = d <= PROBE_COVER_MM
-        cover = float(sub[core].mean()) if core.any() else 0.0
-        if cover < (PROBE_MIN_COVER if min_cover is None else min_cover):
-            return {"present": False, "cover": round(cover, 2)}
-        sel = sub & (d <= PROBE_REACH_MM)
-        Xs, Ys = X[sel], Y[sel]
-        nx, ny = self._nadir
-        ux, uy = cx - nx, cy - ny
-        L = math.hypot(ux, uy) or 1.0
-        ux, uy = ux / L, uy / L
-        sa = (Xs - cx) * ux + (Ys - cy) * uy
-        pa = -(Xs - cx) * uy + (Ys - cy) * ux
-        rb = _base_radius(piece)
-        near = float(np.percentile(sa, 2))
-        base = sa <= near + 2 * rb
-        across = float(np.median(pa[base])) if base.sum() > 20 else float(np.median(pa))
-        along = near + rb
-        k = min(1.0, PROBE_MAX_SHIFT_MM / max(1e-6, math.hypot(along, across)))
-        along, across = along * k, across * k
-        bx, by = cx + along * ux - across * uy, cy + along * uy + across * ux
-        Lm = float(np.median(lab_img[y0:y1, x0:x1, 0][sub & core]))
-        return {"present": True, "cover": round(cover, 2), "mat": [round(bx, 1), round(by, 1)],
-                "color": "w" if Lm >= LIVE_WHITE_L else "b", "L": round(Lm)}
-
-    # ---------- the whole mat, live ----------
-    def scan(self, frame=None, avoid=()):
-        """Every piece on the mat in one picture (the live 3D view): {"ok", "pieces": [{"mat": [x, y],
-        "cell": [col, row], "color": "w"|"b", "area_mm2"}], "dropped": n} or {"ok": False, "why"}.
-        avoid: mat (x, y) mm points under gantry parts (the gripper now, and where it stood for the
-        empty picture): blobs on the line from there away from the camera are the machine, not pieces."""
-        if self.empty is None:
-            return {"ok": False, "why": "no empty-mat picture yet: clear the board, park the gantry, Learn empty"}
-        frame = self.frame_fn() if frame is None else frame
-        if frame is None:
-            return {"ok": False, "why": "no picture from the camera"}
-        top = self.align(self.warp(frame))
-        h, w = top.shape[:2]
-        m, de = self._mask(top, 0, 0, w, h)
-        n, lab, stats, cents = cv2.connectedComponentsWithStats(m.astype(np.uint8), 8)
-        nx, ny = self._nadir
-        D = self._cam_h
-        segs = []
-        for a in avoid or ():
-            if a is None:
-                continue
-            ax, ay = float(a[0]), float(a[1])
-            k = D / max(1.0, D - LIVE_MACHINE_H_MM)            # a part this high lands this much further out
-            segs.append((ax, ay, nx + (ax - nx) * k, ny + (ay - ny) * k))
-        lab_img = cv2.cvtColor(top, cv2.COLOR_BGR2LAB)
-        self._live = (m, lab_img)                            # for probe(): one square at a time
-        out, dropped = [], 0
-        for k in range(1, n):
-            area = stats[k, cv2.CC_STAT_AREA] / PX_PER_MM ** 2
-            ext = max(stats[k, cv2.CC_STAT_WIDTH], stats[k, cv2.CC_STAT_HEIGHT]) / PX_PER_MM
-            if area < LIVE_MIN_MM2:                          # a whole piece seen from above is far bigger
-                continue
-            if area > LIVE_MAX_MM2 or ext > LIVE_MAX_EXTENT_MM:       # the bridge / gantry, a hand, a shadow
-                dropped += 1
-                continue
-            yy, xx = np.nonzero(lab == k)
-            X, Y = xx / PX_PER_MM - MARGIN_MM, yy / PX_PER_MM - MARGIN_MM
-            cx, cy = float(X.mean()), float(Y.mean())
-            if any(_seg_dist(px_, py_, *sg) < LIVE_AVOID_MM for sg in segs
-                   for px_, py_ in ((cx, cy), (float(np.percentile(X, 50)), float(np.percentile(Y, 50))))):
-                dropped += 1
-                continue
-            ux, uy = cx - nx, cy - ny                            # outward, away from the point under the camera
-            L = math.hypot(ux, uy) or 1.0
-            ux, uy = ux / L, uy / L
-            sa = (X - cx) * ux + (Y - cy) * uy
-            pa = -(X - cx) * uy + (Y - cy) * ux
-            rb = _base_radius(None)
-            near = float(np.percentile(sa, 2))
-            base = sa <= near + 2 * rb
-            across = float(np.median(pa[base])) if base.sum() > 20 else float(np.median(pa))
-            bx, by = cx + (near + rb) * ux - across * uy, cy + (near + rb) * uy + across * ux
-            if not (0 <= bx <= MAT_W and 0 <= by <= MAT_H):     # pieces stand on the mat
-                continue
-            L_med = float(np.median(lab_img[yy, xx, 0]))
-            out.append({"mat": [round(bx, 1), round(by, 1)], "cell": [int(bx // CELL_MM), int(by // CELL_MM)],
-                        "color": "w" if L_med >= LIVE_WHITE_L else "b", "L": round(L_med),
-                        "area_mm2": round(area), "out": [round(ux, 4), round(uy, 4)], "rb": round(rb, 2)})
-        return {"ok": True, "t": time.time(), "pieces": out, "dropped": dropped}
-
     def status(self):
         return {"empty": self.empty is not None, "empty_meta": self.meta, "last": self.last,
                 "debug_image": os.path.exists(DEBUG_FILE)}

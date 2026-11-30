@@ -26,7 +26,9 @@ WARP_W, WARP_H = COLS * CELL_PX, ROWS * CELL_PX   # 1200 x 800
 # Outer corners of the full 12x8 grid in the 640x480 camera image:
 # Top-Left, Top-Right, Bottom-Right, Bottom-Left
 DEFAULT_CORNERS = [(25, 44), (632, 42), (632, 447), (25, 447)]
-CORNERS_FILE = "grid_corners.json"
+# next to this file, whatever folder the server is started from (a relative path read a
+# different, stale copy when started from another folder - a1 flipped, moves one square off)
+CORNERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grid_corners.json")
 
 
 # Where a1 is on the mat, as a rotation (see board_vision.A1_CORNER):

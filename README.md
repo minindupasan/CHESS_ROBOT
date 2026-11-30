@@ -29,8 +29,8 @@ The camera is optional: with `--no-camera` you type the moves you play into the 
 │   └────────────────────┘   └─────────────────────┘   └───────┬────────┘   │
 │                                                              ▼            │
 │   ┌────────────────────┐   ┌─────────────────────┐   ┌────────────────┐   │
-│   │ Dashboard          │◀─▶│ Gantry move planner │◀──│ Stockfish AI   │   │
-│   │ dashboard/index    │   │ arm_kinematics.py   │   └────────────────┘   │
+│   │ Webapp             │◀─▶│ Gantry move planner │◀──│ Stockfish AI   │   │
+│   │ webapp/ (/, /admin)│   │ arm_kinematics.py   │   └────────────────┘   │
 │   └─────────┬──────────┘   └──────────┬──────────┘                        │
 │             │  /api/serial/*          │                                   │
 │             └────────────▶ gantry.py (owns the serial port) ◀────────────┘
@@ -203,10 +203,8 @@ Now open any web browser on your PC, tablet, or phone on the same Wi-Fi:
 
 👉 **`http://<RASPBERRY_PI_IP>:8080`**  *(e.g., `http://192.168.8.189:8080`)*
 
-The dashboard connects to the robot through the server by itself. (You can also
-open `dashboard/index.html` straight from disk in Chrome or Edge to drive the
-Arduino over Web Serial, with no server and no game; this is handy for
-bench-testing the mechanics.)
+The game is at `/`, and the admin page (control, tests, calibration) at `/admin`.
+Both talk to the robot through the server.
 
 ---
 
@@ -356,8 +354,7 @@ Pawn promotion: the robot moves the pawn and asks you to swap it for the new pie
 CHESS_ROBOT/
 ├── firmware/chess_robot/
 │   └── chess_robot.ino     # Arduino Uno + CNC Shield V3 firmware (steppers, homing, gripper)
-├── dashboard/
-│   └── index.html          # Control, test, calibration, game & 3D twin dashboard (single file)
+├── webapp/                 # The game page (index.html) and admin page (admin.html), static/ = JS, CSS, logos
 ├── sim/                    # Simulated robot: world model, Blender renderer, CAD parts, gripper rig
 │
 ├── game_server.py          # Game state machine, camera streams, API, serves the dashboard

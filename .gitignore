@@ -36,3 +36,10 @@ sim_out/
 
 # camera pictures of the gripper logged for gripper_tracker.fit() (runtime data)
 gripper_track_obs.jsonl
+
+# piece detector: training environment, robot-collected photos, built datasets and training runs
+.venv-train/
+piece_dataset/
+piece_yolo/
+runs/
+locator_selftest.jsonl

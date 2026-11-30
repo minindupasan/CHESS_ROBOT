@@ -5,9 +5,8 @@ Human presses "I moved" on the dashboard after making their move on the board.
 This eliminates false detections from camera noise/wobble.
 Stockfish answers, and the 3-axis gantry (firmware/chess_robot) plays its move.
 
-The server owns the Arduino's serial port. The dashboard (dashboard/index.html,
-served at /) controls, tests and calibrates the robot through this server, and
-runs the game panel.
+The server owns the Arduino's serial port. The webapp (webapp/: the game at /, the
+admin page at /admin) plays, controls, tests and calibrates the robot through it.
 
 Run on Raspberry Pi (or any computer):
     python3 game_server.py                 # auto-detects the Arduino and camera
@@ -51,7 +50,6 @@ from vision_calibrate import VisionCalibrator
 
 PORT = 8080
 HERE = os.path.dirname(os.path.abspath(__file__))
-DASHBOARD = os.path.join(HERE, "dashboard", "index.html")     # the old all-in-one dashboard, at /legacy
 WEBAPP = os.path.join(HERE, "webapp")                           # CSE Chess: player at /, admin panel at /admin
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}
@@ -113,134 +111,17 @@ gripper_vision = GripperTracker(lambda: latest_frame[0], pos_fn=_gantry_pos)
 from piece_locator import PieceLocator
 piece_locator = PieceLocator(lambda: latest_frame[0], pos_fn=_gantry_pos)
 
+# piece finder self-test: the robot moves one piece to known offsets and scores the finder (locator_selftest.py)
+from locator_selftest import LocatorSelfTest
+selftest = LocatorSelfTest(lambda: arm if arm is not None else twin.arm, piece_locator,
+                           lambda: latest_frame[0], lambda: gantry)
+
 
 def real_pieces():
     """The piece locator, on the real robot with the live camera only."""
     if twin is None or twin.mode != "real" or camera_file[0] or not camera_enabled[0]:
         return None
     return piece_locator
-
-
-# ---------- live pieces: what the camera sees on the mat, checked against the game's FEN ----------
-live_pieces = {"ok": False, "why": "not started"}
-
-
-_live_track = {}     # square -> {"piece", "seen", "hits", "miss", "mat", "color"}: hysteresis per game piece
-
-
-def fuse_pieces(board, scan, a, loc=None):
-    """The camera's pieces vs the game's position. Types are never classified: every piece starts
-    on a known square and the game's moves track it. Each game piece is checked on its own square
-    (piece_locator.probe: the base area only, so pieces whose leaning tops merge are still told
-    apart), with hysteresis: seen after LIVE_HITS looks in a row, gone after LIVE_MISSES, position
-    smoothed. Blobs far from every game piece are reported as extra.
-    Statuses: ok, color (the other colour stands there), extra, missing, capture / off."""
-    loc = loc or piece_locator
-    R = float(getattr(config, "FUSE_MATCH_MM", 35.0))
-    hits_need, miss_need = int(getattr(config, "LIVE_HITS", 2)), int(getattr(config, "LIVE_MISSES", 3))
-    alpha = float(getattr(config, "LIVE_SMOOTH", 0.4))
-    out, missing, centres = [], [], []
-    live_sqs = set()
-    for sq in chess.SQUARES:
-        p = board.piece_at(sq)
-        if p is None:
-            continue
-        name = chess.square_name(sq)
-        live_sqs.add(name)
-        cx, cy = a.square_to_mat_mm(sq)
-        centres.append((cx, cy))
-        tr = _live_track.get(name)
-        if tr is None or tr["piece"] != p.symbol():          # a new piece here (a move): start over
-            tr = _live_track[name] = {"piece": p.symbol(), "seen": False, "hits": 0, "miss": 0, "mat": None, "color": None}
-        r = loc.probe(cx, cy, p.symbol(), min_cover=getattr(config, "LIVE_MIN_COVER", None))
-        if r["present"]:
-            tr["hits"], tr["miss"] = tr["hits"] + 1, 0
-            tr["mat"] = r["mat"] if tr["mat"] is None else [round((1 - alpha) * o + alpha * n, 1) for o, n in zip(tr["mat"], r["mat"])]
-            tr["color"] = r["color"]
-            if tr["hits"] >= hits_need:
-                tr["seen"] = True
-        else:
-            tr["miss"], tr["hits"] = tr["miss"] + 1, 0
-            if tr["miss"] >= miss_need:
-                tr["seen"] = False
-        tr["cover"] = r["cover"]
-        if tr["seen"] and tr["mat"]:
-            right = (tr["color"] == "w") == (p.color == chess.WHITE)
-            out.append({"mat": tr["mat"], "square": name, "cell": [int(tr["mat"][0] // 50), int(tr["mat"][1] // 50)],
-                        "color": tr["color"], "piece": p.symbol() if right else None,
-                        "status": "ok" if right else "color", "cover": tr["cover"],
-                        "off_mm": round(math.hypot(tr["mat"][0] - cx, tr["mat"][1] - cy), 1)})
-        else:
-            missing.append({"square": name, "piece": p.symbol(), "mat": [round(cx, 1), round(cy, 1)], "cover": tr["cover"]})
-    for k in [k for k in _live_track if k not in live_sqs]:
-        del _live_track[k]
-    # blobs no game piece explains: extra pieces (or a hand) on the board, pieces in the capture boxes
-    from board_vision import cell_to_square
-    for d in scan["pieces"]:
-        col, row = d["cell"]
-        if not (0 <= col < 8 and 0 <= row < 8):
-            out.append(dict(d, status="capture" if col >= 8 else "off", piece=None, square=None))
-            continue
-        if any(math.hypot(d["mat"][0] - x, d["mat"][1] - y) <= R for x, y in centres):
-            continue
-        try:
-            f_, r_ = cell_to_square(col, row, a.rotation())
-            sqn = chess.square_name(chess.square(f_, r_))
-        except ValueError:
-            sqn = None
-        out.append(dict(d, status="extra", piece=None, square=sqn))
-    issues = [d for d in out if d["status"] in ("color", "extra")]
-    return {"ok": True, "t": scan["t"], "fen": board.fen(), "pieces": out, "missing": missing,
-            "agree": not issues and not missing, "n_ok": sum(1 for d in out if d["status"] == "ok"),
-            "n_issues": len(issues) + len(missing), "dropped": scan.get("dropped", 0),
-            "shift_px": getattr(loc, "last_shift", None)}
-
-
-def _live_pieces_loop():
-    """Real robot: scans the mat ~1.5 times a second for the 3D view and the FEN check."""
-    while True:
-        time.sleep(0.35)
-        try:
-            if not getattr(config, "LIVE_PIECES", True):
-                live_pieces.clear()
-                live_pieces.update(ok=False, disabled=True, why="off (config.LIVE_PIECES): the 3D view uses the game's FEN")
-                time.sleep(2)
-                continue
-            if real_pieces() is None:
-                live_pieces.clear()
-                live_pieces.update(ok=False, why="needs the real robot and the live camera")
-                continue
-            if piece_locator.empty is None:
-                live_pieces.clear()
-                live_pieces.update(ok=False, why="no empty-mat picture yet: clear the board, park the gantry, Learn empty mat")
-                continue
-            if not piece_locator.lock.acquire(blocking=False):
-                continue                                     # a grab's locate is using the camera
-            try:
-                avoid = []
-                st = gantry.status
-                if st:
-                    j = twin.real_jaw(st["pos"])
-                    off = twin._cam_offset() or [0, 0, 0]
-                    avoid.append((j[0] + off[0], j[1] + off[1]))
-                ref = piece_locator.meta.get("gantry")
-                if ref:
-                    avoid.append(tuple(twin.real_jaw(ref)[:2]))
-                scan = piece_locator.scan(avoid=avoid)
-            finally:
-                piece_locator.lock.release()
-            if not scan.get("ok"):
-                live_pieces.clear()
-                live_pieces.update(scan)
-                continue
-            board = engine.board.copy() if engine is not None else chess.Board()
-            r = fuse_pieces(board, scan, twin.arm)
-            live_pieces.clear()
-            live_pieces.update(r)
-        except Exception as e:
-            live_pieces.clear()
-            live_pieces.update(ok=False, why=f"{type(e).__name__}: {e}")
-            time.sleep(2)
 
 
 def real_vision():
@@ -483,6 +364,22 @@ def piece_report(g):
     }
 
 
+def board_clear_report():
+    """Is the mat empty? From the game's own piece detector (OccupancyModel, vision["occ"]), which
+    is learned from the known position at each game baseline. {"known": False} before that."""
+    st = vision["occ"]
+    g = tracker.grid
+    if st is None or g is None:
+        return {"known": False, "clear": None, "squares": []}
+    seen = st["occupied"]
+    squares = []
+    for r in range(ROWS):
+        for c in range(COLS):
+            if seen[r, c]:
+                squares.append(g.square_name(c, r) if c < BOARD_COLS else f"capture box {c - BOARD_COLS + 1}/{r + 1}")
+    return {"known": True, "clear": not squares, "squares": squares}
+
+
 def draw_pieces(img, g):
     """Marks cells with a piece on the camera overlay; red where the game disagrees."""
     st = vision["occ"]
@@ -550,6 +447,7 @@ def play_game(gen):
         state["status_text"] = "No camera: set up the pieces, then press '▶ Start game'."
     print("[Game] Waiting for baseline capture button...")
     wait_while(lambda: state["phase"] == "BASELINE", gen)
+    home_for_game(gen)
 
     # Main game loop
     while not engine.is_game_over():
@@ -639,11 +537,47 @@ def human_turn(gen):
     })
     print(f"[Game] Human confirmed: {san_applied} ({chosen_move.uci()})")
     if waypoints:
-        run_arm(waypoints, san_applied, gen)
+        reply = chain_engine_reply(waypoints, gen)       # player vs robot: the reply in the same run, one park
+        if reply:
+            waypoints, label = reply
+            state["arm_waypoints"], state["arm_step"] = waypoints, 0
+        else:
+            label = san_applied
+        run_arm(waypoints, label, gen)
     # Update baseline
     if has_camera():
         tracker.set_baseline(latest_warped[0])
         calibrate_pieces()
+
+
+def chain_engine_reply(waypoints, gen):
+    """Player vs robot, with the robot moving the player's piece: works out the engine's reply now
+    and puts it straight after the player's move, without parking in between (the camera finds the
+    pieces of both moves in one picture first). Returns (waypoints, label), or None to play the
+    player's move alone. config.CHAIN_ENGINE_REPLY = False turns it off."""
+    if (not getattr(config, "CHAIN_ENGINE_REPLY", True) or state.get("game_mode") == "pvp"
+            or engine.is_game_over() or engine.is_player_turn(chess.WHITE)):
+        return None
+    if not waypoints or waypoints[-1].get("desc") != "Return to park position":
+        return None
+    state["phase"] = "ENGINE_THINKING"
+    state["status_text"] = "Stockfish is thinking..."
+    best = engine.get_best_engine_move()
+    if game_gen[0] != gen:
+        raise Restart
+    if best is None:
+        return None
+    side = "White" if engine.board.turn == chess.WHITE else "Black"
+    san = engine.board.san(best)
+    reply = arm.generate_move_trajectory(engine.board, best)
+    ok, san_applied = engine.apply_move(best)
+    if not ok:
+        return None
+    state["engine_move"] = best.uci()
+    state["move_log"].append({"turn": len(state["move_log"]) + 1, "uci": best.uci(), "san": san_applied, "side": side})
+    player_san = state["move_log"][-2]["san"]
+    print(f"[Game] Engine reply {san} ({best.uci()}) played straight after {player_san}, no park in between")
+    return waypoints[:-1] + reply, f"{player_san} and {san}"
 
 
 def engine_turn(gen):
@@ -685,6 +619,44 @@ def engine_turn(gen):
     state["status_text"] = f"Engine played {san}. Press '📸 Re-Baseline' then your turn!"
     state["phase"] = "WAIT_REBASELINE"
     wait_while(lambda: state["phase"] == "WAIT_REBASELINE", gen)
+
+
+def home_for_game(gen):
+    """Start of every game: homes all axes (counters exact, camera slip cleared), then parks at the
+    travel height so the camera sees the board. On a failure, waits for Resume (try again) or Done
+    (play on without it). config.HOME_ON_START = False skips it."""
+    if not getattr(config, "HOME_ON_START", True):
+        return
+    while True:
+        if calib.running:
+            state["phase"] = "ARM_WAITING"
+            state["status_text"] = "The robot homes once the gantry calibration finishes."
+            wait_while(lambda: calib.running, gen)
+        g = arm.gantry
+        state["phase"] = "ARM_MOVING"
+        state["status_text"] = "Homing the robot before the game..."
+        g.busy_reason = "homing before the game"
+        print("[Game] Homing before the game")
+        try:
+            g.home_all()
+            arm.cal = load_calibration()
+            arm._move(z=arm.travel_z())
+            px, py = arm.cal["park"]
+            arm._move(x=px, y=py)
+            print("[Game] Homed and parked")
+            return
+        except GantryError as e:
+            error = str(e)
+            print(f"[Game] Homing failed: {error}")
+        finally:
+            g.busy_reason = None
+        state["phase"] = "ARM_ERROR"
+        state["status_text"] = (f"Homing failed: {error}. Fix it (Unlock / check the switches), then Resume "
+                                f"to home again - or press Done to play without homing.")
+        arm_choice[0] = None
+        wait_while(lambda: arm_choice[0] is None, gen)
+        if arm_choice[0] == "skip":
+            return
 
 
 def run_arm(waypoints, san, gen):
@@ -741,9 +713,6 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path in ("/admin", "/admin/"):
             self._file(os.path.join(WEBAPP, "admin.html"), "text/html; charset=utf-8")
 
-        elif u.path == "/legacy":
-            self._file(DASHBOARD, "text/html; charset=utf-8")
-
         elif u.path.startswith("/static/"):
             name = u.path[len("/static/"):]
             ext = os.path.splitext(name)[1]
@@ -758,22 +727,46 @@ class Handler(BaseHTTPRequestHandler):
             d["active"] = real_pieces() is not None and bool(getattr(config, "PIECE_LOCATE", False))
             self._send(200, "application/json", json.dumps(d).encode())
 
-        elif u.path == "/api/pieces/live":
-            self._send(200, "application/json", json.dumps(live_pieces, default=float).encode())
-
         elif u.path == "/api/pieces/locate":
             sq = (q.get("square") or [""])[0].strip().lower()
             try:
                 import chess as _chess
                 s_ = _chess.parse_square(sq)
                 a = arm if arm is not None else twin.arm
-                pc = engine.board.piece_at(s_) if engine is not None else None
-                r = piece_locator.locate(a.square_to_mat_mm(sq), pc.symbol() if pc else None,
+                piece = (q.get("piece") or [""])[0].strip()[:1] or None
+                if piece is None:
+                    pc = engine.board.piece_at(s_) if engine is not None else None
+                    piece = pc.symbol() if pc else None
+                if (q.get("park") or ["0"])[0] == "1":       # go where the empty picture was taken first
+                    if busy_why():
+                        self._send(409, "text/plain", f"busy - {busy_why()}".encode())
+                        return
+                    gantry.busy_reason = "parking for the piece finder"
+                    try:
+                        a.cal = load_calibration()
+                        a.park_for_camera()                   # X+ park
+                    finally:
+                        gantry.busy_reason = None
+                r = piece_locator.locate(a.square_to_mat_mm(sq), piece,
                                          frame=None if (q.get("force") or ["0"])[0] != "1" else latest_frame[0], debug=True)
-                r["square"] = sq
+                r["square"], r["piece"] = sq, piece
+                if r.get("found") and r.get("shift_mm"):     # the offset in board terms: toward the h-file, toward rank 8
+                    p0, pf, pr = (np.float64(a.square_to_mat_mm(n)) for n in ("a1", "b1", "a2"))
+                    fv, rv = (pf - p0) / np.linalg.norm(pf - p0), (pr - p0) / np.linalg.norm(pr - p0)
+                    sh = np.float64(r["shift_mm"])
+                    r["board_mm"] = [round(float(sh @ fv), 2), round(float(sh @ rv), 2)]
                 self._send(200, "application/json", json.dumps(r).encode())
+            except GantryError as e:
+                self._send(409, "text/plain", f"could not park for the camera: {e}".encode())
             except ValueError:
                 self._send(400, "text/plain", f"not a square: {sq!r}".encode())
+
+        elif u.path == "/api/pieces/selftest":
+            self._send(200, "application/json", json.dumps({"status": selftest.status, "summary": selftest.summary(),
+                                                            "results": selftest.results[-20:]}).encode())
+
+        elif u.path == "/api/pieces/clear":
+            self._send(200, "application/json", json.dumps(board_clear_report()).encode())
 
         elif u.path == "/api/pieces/debug.jpg":
             import piece_locator as _pl
@@ -1017,10 +1010,49 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(errors="replace")
 
-        if u.path == "/api/pieces/learn_empty":
+        if u.path in ("/api/pieces/selftest/start", "/api/pieces/selftest/stop", "/api/pieces/selftest/clear"):
             try:
+                if u.path.endswith("start"):
+                    if real_pieces() is None:
+                        raise RuntimeError("the self-test needs the real robot with the live camera")
+                    if state.get("phase") in ("ARM_MOVING", "ARM_WAITING", "ARM_ERROR", "ENGINE_THINKING"):
+                        raise RuntimeError("a game move is in progress - wait for it to finish")
+                    d = json.loads(body or "{}")
+                    sq = str(d.get("square", "")).strip().lower()
+                    chess.parse_square(sq)
+                    pc = str(d.get("piece") or "p")[:1]
+                    selftest.start(sq, pc, trials=max(1, min(60, int(d.get("trials") or 9))))
+                elif u.path.endswith("stop"):
+                    selftest.stop()
+                else:
+                    selftest.clear()
+                self._send(200, "application/json", json.dumps({"ok": True, **selftest.status}).encode())
+            except (RuntimeError, ValueError) as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
+
+        elif u.path == "/api/pieces/learn_empty":
+            try:
+                if busy_why():
+                    raise RuntimeError(f"busy - {busy_why()}")
+                force = bool(json.loads(body or "{}").get("force"))
+                a = arm if arm is not None else twin.arm
+                gantry.busy_reason = "parking for the empty-mat picture"
+                try:
+                    a.cal = load_calibration()
+                    a.park_for_camera(settle=1.0)             # the picture is always taken at the X+ park
+                finally:
+                    gantry.busy_reason = None
+                time.sleep(1.0)                               # the piece detector looks again (every 5 frames)
+                rep = board_clear_report()
+                if rep["known"] and not rep["clear"] and not force:
+                    self._send(409, "application/json", json.dumps({
+                        "ok": False, "pieces": rep["squares"],
+                        "message": "pieces still on the mat: " + ", ".join(rep["squares"])}).encode())
+                    return
                 r = piece_locator.learn_empty()
                 self._send(200, "application/json", json.dumps(r).encode())
+            except GantryError as e:
+                self._send(409, "application/json", json.dumps({"ok": False, "message": f"could not park: {e}"}).encode())
             except RuntimeError as e:
                 self._send(409, "application/json", json.dumps({"ok": False, "message": str(e)}).encode())
 
@@ -1343,7 +1375,6 @@ if __name__ == "__main__":
     else:
         threading.Thread(target=capture_loop, daemon=True).start()
     threading.Thread(target=game_loop, daemon=True).start()
-    threading.Thread(target=_live_pieces_loop, daemon=True).start()
     print(f"Play:      http://localhost:{args.port}", flush=True)
-    print(f"Admin:     http://localhost:{args.port}/admin   (old dashboard: /legacy)", flush=True)
+    print(f"Admin:     http://localhost:{args.port}/admin", flush=True)
     ThreadedServer(("0.0.0.0", args.port), Handler).serve_forever()

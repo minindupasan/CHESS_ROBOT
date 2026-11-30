@@ -47,6 +47,8 @@ WEB_PORT = 5000
 # picks and places it, then plays its own reply. False: the player moves on the mat
 # and the camera works out which move it was.
 ROBOT_MOVES_PLAYER = True
+HOME_ON_START = True         # home all axes (then park) when a game starts
+CHAIN_ENGINE_REPLY = True    # player vs robot: play the engine's reply straight after the player's move (park once)
 
 # Backlash: every X / Y stop finishes with the gantry travelling towards larger step
 # counts, coming in from this far below the target (mm). The belts' slack then sits
@@ -65,7 +67,9 @@ VISION_CORRECT = True
 VISION_PASSES = 6            # measure-and-nudge rounds at most
 VISION_MIN_MM = 0.5          # closer than this counts as on target
 VISION_MAX_MM = 40.0         # a bigger error is not trusted (marker misread): no nudge
-VISION_SETTLE_S = 0.3        # wait after stopping before the camera looks
+VISION_SETTLE_S = 0.15       # wait after stopping before the camera looks
+VISION_HOVER_PASSES = 2      # hovering before a lower: a coarse fix only (the lowered fix finishes it)
+VISION_HOVER_MIN_MM = 1.5    # ... and this close is good enough up there
 VISION_Z = True              # lowered: also set the height the markers measure (lead screw slip)
 VISION_Z_MIN_MM = 1.0        # height errors smaller than this are left alone
 VISION_Z_MAX_MM = 8.0        # bigger ones are not trusted (logged only)
@@ -76,9 +80,11 @@ VISION_Z_MAX_MM = 8.0        # bigger ones are not trusted (logged only)
 # PIECE_GRIP_MM: height of the OPEN jaw tips when they close on a piece of that type. Closing
 # swings the tips ~20 mm lower (closed_extra_mm), so a grab is never set lower than
 # GRIP_FLOOR_MM for the closed tips: jaws closing on nothing then still clear the mat.
-PIECE_GRIP_MM = {"p": 22.0, "n": 22.0, "b": 22.0, "r": 22.0, "q": 22.0, "k": 22.0}
+PIECE_GRIP_MM = {"p": 22.0, "n": 22.0, "b": 22.0, "r": 22.0, "q": 26.0, "k": 26.0}
+# Grip Z (steps) taught by hand for a piece type: wins over PIECE_GRIP_MM and the camera model.
+PIECE_GRIP_Z = {"p": 12716, "n": 12716, "b": 12716, "r": 12716, "q": 12716, "k": 12716}   # the lowest Z (taught 2026-11-27): 12890 hit the Z+ limit at b8
 GRIP_FLOOR_MM = 2.0          # closed tips never below this (same as the firmware's zclosed guard)
-PLACE_RAISE_MM = 0.0         # release this much higher than the grab (0: put down at the same Z it was picked at)
+PLACE_RAISE_MM = 2.0         # release this much higher than the grab Z (the lowest Z), so the piece is set down, not pressed
 # Travel height: None = the calibration's zTravel (0 = all the way up, slow but always clear).
 # Set it to the tallest piece's height (mm) to travel just high enough: the held piece's
 # base then clears it by TRAVEL_MARGIN_MM.
@@ -91,18 +97,27 @@ TRAVEL_MARGIN_MM = 10.0
 PIECE_BASE_MM = {"p": 28.0, "n": 30.0, "b": 30.0, "r": 30.0, "q": 33.0, "k": 33.0}
 PIECE_LOCATE = True          # aim the jaws at the piece the camera sees, not the square's centre
 GRIP_CLOSE_DEG = 30        # servo angle that holds a piece (open is 180); None = the Uno's "close"
-GRIP_SETTLE_S = 0.4          # after closing / opening, before checking the jaw switches or lifting
+# Gentle release: the sponges centre the piece as it is set down, but jaws snapping open push it
+# off centre. So the jaws first open this many degrees slowly (the sponges let go smoothly),
+# then the rest at the normal speed. 0 = open in one go.
+RELEASE_SLOW_DEG = 0         # degrees opened slowly from the closed angle
+RELEASE_SLOW_DPS = 25        # ... at this many degrees per second (40 / 25 = 1.6 s)
+# Centring release (arm_kinematics.release_gently): before the final slow open, this many rounds of
+#   open RELEASE_LOOSE_DEG (piece loose) -> camera re-centres the jaws on the target -> close
+#   RELEASE_RECLOSE_DEG (lighter each round): the jaws push the piece to their centre, lightly.
+# 0 rounds = the plain slow release. If the jaws never come back onto the piece, raise RECLOSE;
+# if the piece is still gripped after the LOOSE opening, raise LOOSE.
+RELEASE_CENTRE_ROUNDS = 0   # off: the slow opening made placing worse
+RELEASE_LOOSE_DEG = 20
+RELEASE_RECLOSE_DEG = 12
+RELEASE_JERK_MM = 0          # after the jaws open on a piece set down: a quick move this far along Y and back (0 = off)
+RELEASE_JERK_DIR = -1        # -1 = toward Y-, +1 = toward Y+
+RELEASE_SHIFT_MM = 5.0       # BEFORE the jaws open on a piece set down: move this far along Y (piece still held), open there (0 = off)
+RELEASE_SHIFT_DIR = -1       # -1 = toward Y-, +1 = toward Y+
+GRIP_SETTLE_S = 0.3          # after closing / opening, before checking the jaw switches or lifting
 GRIP_RETRIES = 1             # extra tries when the jaws close on nothing
 # 3D view (twin.py): on the real robot the model's gripper follows the camera (ArUco markers:
 # x, y and the jaw height), the steps only carry it between camera looks. False = steps only.
 TWIN_CAMERA_SYNC = True
-# Live pieces (game_server.py): on the real robot the camera scans the whole mat ~1.5 times a
-# second; the 3D view draws only the pieces it sees, typed and checked against the game's FEN.
-LIVE_PIECES = False          # off: the 3D view draws the game's FEN (the camera still finds each piece before a grab)
-FUSE_MATCH_MM = 35.0         # a seen piece this close to a game piece's square is that piece (types come from the game)
-LIVE_HITS = 2                # a piece shows after this many looks in a row ...
-LIVE_MISSES = 3              # ... and goes after this many misses in a row (no flicker)
-LIVE_SMOOTH = 0.4            # position smoothing per look (1 = no smoothing)
-LIVE_MIN_COVER = None        # share of a square's base area that must differ (None = piece_locator's 0.12)
-Z_SETTLE_S = 0.25            # lowered: Z is read back twice this far apart; both must be on target
+Z_SETTLE_S = 0.1             # lowered: Z is read back twice this far apart; both must be on target
 GRAB_CONFIRM = 2             # the camera must see the jaws on target this many times in a row before closing

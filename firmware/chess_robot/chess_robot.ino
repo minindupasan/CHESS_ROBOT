@@ -17,7 +17,7 @@
   firmware tells the ends apart by which way the axis was moving when the
   switch closed. Use normally-open switches (they are wired in parallel).
 
-  Works with dashboard/index.html (Chrome/Edge, Web Serial) or any
+  Works with game_server.py (the webapp's admin page) or any
   serial terminal at 115200 baud, line ending "Newline". Type "help".
 
   Motion is non-blocking: every axis has its own trapezoidal speed ramp
@@ -110,7 +110,7 @@ void loadDefaults() {
     // X / Y: 1/8 microstep on 16-tooth GT2 pulleys = 50 steps/mm. Z keeps its own (full step).
     c.maxSpeed   = i < 2 ? 4000 : 1000;    // X / Y 80 mm/s: what the Uno's step loop holds steadily
     c.accel      = i < 2 ? 3000 : 800;     // X / Y ~60 mm/s^2: soft ramps so the rig does not jerk
-    c.homeSpeed  = i < 2 ? 1500 : 500;     // seek ~30 mm/s on X / Y (ramped up to it); slow approach a fifth of that
+    c.homeSpeed  = i < 2 ? 5000 : 500;     // seek ~100 mm/s on X / Y (ramped up to it); slow approach a fifth, at most 300
     c.maxTravel  = 0;
     c.backoff    = i < 2 ? 480 : 200;   // ~10 mm on X / Y
     c.homeDir    = i == 0 ? 1 : -1;     // X homes at its + switches, Y and Z at their - ones
@@ -532,16 +532,28 @@ void readLimits() {
   // The Z home switch cannot close while a homed Z moves away from it, well clear of it:
   // that reading is noise on its wire (it stopped calibration sweeps with "limit Z-" mid-way).
   // Ignore it there. Heading home, near home, or not homed, it still counts as always.
+  // Heading home but still far from it (e.g. lifting a piece), a press must last ZHOME_HOLD_MS:
+  // the same noise tripped "limit Z-" mid-lift, 100+ mm below the switch.
   {
     static bool told = false;
+    static unsigned long hpSince = 0;
+    const unsigned long ZHOME_HOLD_MS = 50;
     Axis &z = ax[2];
-    bool away = z.homed && zHomeKnown && z.dir == -cfg.ax[2].homeDir &&
-                labs(z.pos - homePosition(2)) > 4L * cfg.ax[2].backoff;
+    bool far = z.homed && zHomeKnown && labs(z.pos - homePosition(2)) > 4L * cfg.ax[2].backoff;
+    bool away = far && z.dir == -cfg.ax[2].homeDir;
     bool &hp = zHomePin == 0 ? z1 : z2;
-    if (away && hp) {
-      if (!told) { Serial.print(F("@INFO Z home switch glitch ignored at Z ")); Serial.println(z.pos); told = true; }
-      hp = false;
-    } else if (!away) {
+    if (!hp) hpSince = 0;
+    if (far && hp) {
+      bool glitch = away;
+      if (!away) {
+        if (!hpSince) hpSince = millis();
+        glitch = millis() - hpSince < ZHOME_HOLD_MS;
+      }
+      if (glitch) {
+        if (!told) { Serial.print(F("@INFO Z home switch glitch ignored at Z ")); Serial.println(z.pos); told = true; }
+        hp = false;
+      }
+    } else if (!far) {
       told = false;
     }
   }
@@ -635,7 +647,7 @@ void updateHoming(uint8_t i) {
         return;
       }
       a.home = H_SLOW;
-      startMove(i, a.pos + c.homeDir * c.backoff * 3, max(c.homeSpeed / 5, 20.0f), true);
+      startMove(i, a.pos + c.homeDir * c.backoff * 3, constrain(c.homeSpeed / 5, 20.0f, 300.0f), true);   // slow approach: precision, whatever the seek speed
       break;
 
     case H_SLOW:
@@ -695,6 +707,38 @@ void updateHomeAll() {
   }
 }
 
+// ---------- Last jaw angle (survives a power loss) ----------
+// Every grip command's angle is kept in EEPROM, so after a power cut or reset the Uno knows
+// whether the jaws were open or holding a piece: at boot the servo is driven straight back to
+// that angle (a held piece is gripped again, open jaws stay open - no snap to the open angle).
+// Wear levelling: a ring of JAW_N bytes, the newest angle is the one followed by an empty (0xFF)
+// byte, so each write touches 2 bytes and each byte sees ~2/JAW_N of the writes.
+const int JAW_MAGIC_ADDR = 959;
+const int JAW_RING_ADDR = 960;   // 960..991 (board cal ends at 580, the Z guard starts at 1019)
+const uint8_t JAW_N = 32;
+const uint8_t JAW_MAGIC = 0xA7;
+int8_t jawSlot = -1;             // where the newest angle is, -1 = none saved
+
+void jawInit() {
+  if (EEPROM.read(JAW_MAGIC_ADDR) != JAW_MAGIC) {          // first boot with this firmware: blank ring
+    for (uint8_t k = 0; k < JAW_N; k++) EEPROM.update(JAW_RING_ADDR + k, 0xFF);
+    EEPROM.update(JAW_MAGIC_ADDR, JAW_MAGIC);
+  }
+  jawSlot = -1;
+  for (uint8_t k = 0; k < JAW_N; k++) {
+    uint8_t v = EEPROM.read(JAW_RING_ADDR + k), nx = EEPROM.read(JAW_RING_ADDR + (k + 1) % JAW_N);
+    if (v <= 180 && nx == 0xFF) { jawSlot = k; break; }
+  }
+}
+int jawSaved() { return jawSlot < 0 ? -1 : EEPROM.read(JAW_RING_ADDR + jawSlot); }
+void jawSave(int angle) {
+  if (angle == jawSaved()) return;                          // no wear when nothing changed
+  uint8_t k = jawSlot < 0 ? 0 : (jawSlot + 1) % JAW_N;
+  EEPROM.update(JAW_RING_ADDR + (k + 1) % JAW_N, 0xFF);     // the gap after the newest first,
+  EEPROM.update(JAW_RING_ADDR + k, (uint8_t)angle);         // then the angle: a cut in between keeps the old one
+  jawSlot = k;
+}
+
 // ---------- Gripper ----------
 // Stop the servo where it is (it holds that angle).
 void gripHold() {
@@ -706,6 +750,7 @@ void gripHold() {
 
 void gripTo(int angle) {
   gripTarget = constrain(angle, 0, 180);
+  jawSave(gripTarget);
   if (!gripAttached) {
     gripper.write((int)gripPos);
     gripper.attach(SERVO_PIN);
@@ -1065,10 +1110,20 @@ void setup() {
   if (EEPROM.read(ZPIN_ADDR) != 0xFF) EEPROM.update(ZPIN_ADDR, 0xFF);   // forget the old learned pin
   EEPROM.get(ZCLOSED_ADDR, zClosedMax);
   if (zClosedMax < 0 || zClosedMax > 10000000L) zClosedMax = 0;   // blank EEPROM: guard off
-  gripPos = gripTarget = cfg.gripOpen;
+  jawInit();
+  {
+    int j = jawSaved();                       // the jaws as they were before the power went
+    gripPos = gripTarget = j >= 0 ? j : cfg.gripOpen;
+    if (j >= 0) {                             // hold them there now: a piece in the jaws is gripped again
+      gripper.write(j);
+      gripper.attach(SERVO_PIN);
+      gripAttached = true;
+    }
+  }
   setDrivers(true);
 
-  Serial.println(F("@BOOT ChessBot 1.24"));
+  Serial.println(F("@BOOT ChessBot 1.26"));
+  { int j = jawSaved(); if (j >= 0) { Serial.print(F("@INFO jaws restored to ")); Serial.print(j); Serial.println(j == cfg.gripOpen ? F(" (open)") : F(" (last grip angle)")); } }
   Serial.println(F("@INFO Proud work of CSE 2027 First Batch"));
   printConfig();
   printBoardCal();
